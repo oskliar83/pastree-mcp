@@ -1495,7 +1495,7 @@ begin
     LName := Copy(LName, LastDelimiter('.', LName) + 1, MaxInt);
   if not TFile.Exists(LFile) then
     raise EToolError.Create('no such file: ' + LFile);
-  // A file alone is its unit (rename_plan's "a unit, its name or its file"):
+  // A file alone is its unit (rename's "a unit, its name or its file"):
   // a dotted unit name is also read as Unit.Member, and the file says which.
   if (LLine <= 0) and (LName = '') and (LCol <= 0) then
     for var LA in AWs.Analyses do
@@ -7281,7 +7281,7 @@ begin
   end;
 end;
 
-{ ---- rename_plan ------------------------------------------------------------- }
+{ ---- rename ------------------------------------------------------------------ }
 
 // A unit rename's lines in the group's .dproj files: each member's
 // `<DCCReference Include="...">` naming the unit's file gets the new file name,
@@ -7357,31 +7357,971 @@ begin
   end;
 end;
 
-// PasTree's PlanRename / PlanUnitRename in every analysis that holds the
-// symbol, merged by site: a unit two projects share is analyzed twice and its
-// edits are the same edits. One analysis refusing refuses the plan - the
-// refusals are all-or-nothing in PasTree for the same reason (a partly
-// applied rename is a build break), and a group is no different.
-function ToolRenamePlan(AWs: TMcpWorkspace; AArgs: TJSONObject): string;
+type
+  // One rename asked for: the declaration and its new name. FileName: a
+  // unit's, the file name it needs ('' for a symbol). Edits: its own plan's.
+  TRenameAsk = record
+    Target: TTarget;
+    NewName: string;
+    FileName: string;
+    Edits: Integer;
+  end;
+
+  // An edit of the plan and the new name of the rename whose plan holds it:
+  // an edit that writes something else (a carried handler, a unit's file
+  // name) is shown `(old -> new)`.
+  TRenameRow = record
+    Edit: TPasRenameEdit;
+    Expected: string;
+    Ask: Integer;
+  end;
+
+  // The renames of one call planned together - PasTree's PlanRename per ask
+  // in every analysis - the edits merged by site: a site two renames edit
+  // alike is one edit (a handler a component's rename carries along and a
+  // pattern names too), one they edit differently refuses the whole call.
+  TRenameSet = class
+  public
+    Asks: TArray<TRenameAsk>;
+    Rows: TList<TRenameRow>;
+    Sites: TDictionary<string, Integer>;
+    Seen: TDictionary<string, Boolean>;
+    Carried: TList<TPasCarriedRename>;
+    Family: TList<TPasRenameFamilyMember>;
+    Inactive: TList<TPasInactiveUse>;
+    Compiled: Integer;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+  // A file of a rename, read, checked and edited, before any is written.
+  TRenameFileOut = record
+    Path, Text: string;
+    Bytes: TBytes;
+    Edits: Integer;
+  end;
+
+constructor TRenameSet.Create;
+begin
+  inherited Create;
+  Rows := TList<TRenameRow>.Create;
+  Sites := TDictionary<string, Integer>.Create;
+  Seen := TDictionary<string, Boolean>.Create;
+  Carried := TList<TPasCarriedRename>.Create;
+  Family := TList<TPasRenameFamilyMember>.Create;
+  Inactive := TList<TPasInactiveUse>.Create;
+end;
+
+destructor TRenameSet.Destroy;
+begin
+  Inactive.Free;
+  Family.Free;
+  Carried.Free;
+  Seen.Free;
+  Sites.Free;
+  Rows.Free;
+  inherited;
+end;
+
+procedure CheckArguments(const AName: string; AArgs: TJSONObject); forward;
+procedure WriteLikeFile(const APath: string; const AOld: TBytes;
+  const AText: string; out AHow: string); forward;
+
+const
+  // Renames in one call: a pattern matching more is to be narrowed.
+  MAX_RENAMES = 200;
+
+// The name a rename replaces: a symbol's own identifier, without its
+// qualifiers or a generic's parameters; a unit's whole (dotted) name.
+function RenameLeaf(const AT: TTarget): string;
 var
-  LT: TTarget;
-  LNew, LErr, LFileName, LForms, LRowTags, LCols, LPreview, LFile: string;
-  LEdits: TList<TPasRenameEdit>;
-  LCarried: TList<TPasCarriedRename>;
-  LSeen: TDictionary<string, Boolean>;
+  LDepth: Integer;
+  LSb: TStringBuilder;
+begin
+  if AT.Kind = tkUnit then
+    Exit(AT.Name);
+  LSb := TStringBuilder.Create;
+  try
+    LDepth := 0;
+    for var LCh in AT.Name do
+      if LCh = '<' then
+        Inc(LDepth)
+      else if LCh = '>' then
+        Dec(LDepth)
+      else if LDepth = 0 then
+        LSb.Append(LCh);
+    Result := LSb.ToString;
+  finally
+    LSb.Free;
+  end;
+  Result := Copy(Result, LastDelimiter('.', Result) + 1, MaxInt);
+end;
+
+// AText with every whole identifier AOld (any case) written ANew.
+function ReplaceWord(const AText, AOld, ANew: string): string;
+begin
+  Result := TRegEx.Replace(AText, '(?<![A-Za-z0-9_])' + TRegEx.Escape(AOld)
+    + '(?![A-Za-z0-9_])', ANew, [roIgnoreCase]);
+end;
+
+// The renames a call asks for: `symbol` (or file + line + name) with
+// `new_name`, or each of `targets`; with `from` + `to`, a name's new one is
+// its own with `from` (any case) written `to`, and `symbol` may be a pattern
+// - every declaration of the group's own units it matches whose name holds
+// `from`, as `find` matches it (members a type only inherits are left out:
+// the pattern names that type's own).
+function RenameAsks(AWs: TMcpWorkspace; AArgs: TJSONObject): TArray<TRenameAsk>;
+var
+  LFrom, LTo: string;
+  LHasTo: Boolean;
+  LBySite: TDictionary<string, Integer>;
+  LAsks: TList<TRenameAsk>;
+  LItems: TObjectList<TJSONObject>;
+  LParsed, LV: TJSONValue;
+
+  function NewNameOf(const AT: TTarget; const AGiven: string;
+    APattern: Boolean): string;
+  var
+    LLeaf: string;
+  begin
+    if AGiven <> '' then
+      Exit(AGiven);
+    LLeaf := RenameLeaf(AT);
+    if ContainsText(LLeaf, LFrom) then
+      Exit(StringReplace(LLeaf, LFrom, LTo, [rfReplaceAll, rfIgnoreCase]));
+    if APattern then
+      Exit('');
+    raise EToolError.CreateFmt('`from` "%s" is not in the name of %s - give '
+      + 'its `new_name`', [LFrom, AT.Name]);
+  end;
+
+  procedure Add(const AT: TTarget; const ANew: string);
+  var
+    LAsk: TRenameAsk;
+    LKey: string;
+    LAt: Integer;
+  begin
+    if AT.Kind in [tkBuiltin, tkDefine] then
+      raise EToolError.Create(Format('`%s` is %s: its name is the compiler''s, '
+        + 'not something this project can rename', [AT.Name,
+        IfThen(AT.Kind = tkBuiltin, 'a compiler builtin', 'a conditional '
+        + 'symbol')]));
+    LKey := Format('%s:%d:%d', [LowerCase(AT.DeclFile), AT.DeclLine,
+      AT.DeclCol]);
+    if LBySite.TryGetValue(LKey, LAt) then
+    begin
+      if not SameStr(LAsks[LAt].NewName, ANew) then
+        raise EToolError.CreateFmt('%s is asked to become both %s and %s - '
+          + 'nothing is renamed', [AT.Name, LAsks[LAt].NewName, ANew]);
+      Exit;
+    end;
+    if LAsks.Count >= MAX_RENAMES then
+      raise EToolError.CreateFmt('more than %d renames in one call - narrow '
+        + 'the pattern (a type: TFoo.*Name*) or split the call',
+        [MAX_RENAMES]);
+    LAsk := Default(TRenameAsk);
+    LAsk.Target := AT;
+    LAsk.NewName := ANew;
+    LBySite.Add(LKey, LAsks.Count);
+    LAsks.Add(LAsk);
+  end;
+
+  procedure AddItem(AItem: TJSONObject);
+  var
+    LSymbol, LGiven, LNew: string;
+    LParts: TArray<string>;
+    LMore, LMatched, LBefore: Integer;
+    LT: TTarget;
+  begin
+    LSymbol := ArgStr(AItem, 'symbol');
+    LGiven := ArgStr(AItem, 'new_name');
+    if (LGiven = '') and (LFrom = '') then
+      raise EToolError.Create('give `new_name` (what the symbol or unit is to '
+        + 'be called), or `from` + `to` (the part of its name to replace)');
+    LParts := LSymbol.Replace('\|', '|').Split(['|'],
+      TStringSplitOptions.ExcludeEmpty);
+    if (ArgStr(AItem, 'file') <> '') or (Length(LParts) <= 1) and
+       not IsWildPattern(LSymbol) then
+    begin
+      LT := ResolveOne(AWs, AItem);
+      Add(LT, NewNameOf(LT, LGiven, False));
+      Exit;
+    end;
+    if LGiven <> '' then
+      raise EToolError.CreateFmt('`%s` names several declarations - give '
+        + '`from` + `to` (the part of each name to replace), not one '
+        + '`new_name`', [LSymbol]);
+    for var LPart in LParts do
+    begin
+      if not IsWildPattern(Trim(LPart)) then
+      begin
+        LT := ResolveNamed(AWs, Trim(LPart), ArgStr(AItem, 'kind'));
+        Add(LT, NewNameOf(LT, '', False));
+        Continue;
+      end;
+      LBefore := LAsks.Count;
+      LMatched := 0;
+      for var LC in ResolveName(AWs, Trim(LPart), ArgStr(AItem, 'kind'), True,
+        MAX_RENAMES, LMore, False) do
+      begin
+        LT := LC;
+        Inc(LMatched);
+        LNew := NewNameOf(LT, '', True);
+        if LNew = '' then
+          Continue;
+        MapToOthers(AWs, LT);
+        Add(LT, LNew);
+      end;
+      if LMore > 0 then
+        raise EToolError.CreateFmt('`%s` matches more than %d declarations - '
+          + 'narrow it (a type: TFoo.*Name*)', [Trim(LPart), MAX_RENAMES]);
+      if LAsks.Count = LBefore then
+        raise EToolError.CreateFmt('no declaration of the group''s own units '
+          + 'matches `%s` with "%s" in its name%s - nothing is renamed',
+          [Trim(LPart), LFrom, IfThen(LMatched > 0, Format(' (%s without '
+          + 'it)', [Plural(LMatched, 'match')]), '')]);
+    end;
+  end;
+
+begin
+  LFrom := ArgStr(AArgs, 'from');
+  LHasTo := (AArgs <> nil) and (AArgs.GetValue('to') is TJSONString);
+  LTo := ArgStr(AArgs, 'to');
+  if (LFrom <> '') <> LHasTo then
+    raise EToolError.Create('`from` and `to` go together: the part of each '
+      + 'name to replace and what it becomes');
+  LBySite := TDictionary<string, Integer>.Create;
+  LAsks := TList<TRenameAsk>.Create;
+  LItems := TObjectList<TJSONObject>.Create(True);
+  LParsed := nil;
+  try
+    LV := nil;
+    if AArgs <> nil then
+      LV := AArgs.GetValue('targets');
+    if (LV <> nil) and not (LV is TJSONNull) then
+    begin
+      for var LKey in ['symbol', 'file', 'line', 'name', 'column', 'new_name']
+        do
+        if AArgs.GetValue(LKey) <> nil then
+          raise EToolError.CreateFmt('`targets` takes the place of `%s` - give '
+            + 'it in each target', [LKey]);
+      // Written as a string: a JSON list inside it, or names.
+      if LV is TJSONString then
+      begin
+        LParsed := TJSONObject.ParseJSONValue(LV.Value);
+        if LParsed is TJSONArray then
+          LV := LParsed
+        else
+          for var LName in LV.Value.Split([',', ';', ' ', #13, #10],
+            TStringSplitOptions.ExcludeEmpty) do
+            LItems.Add(TJSONObject.Create(TJSONPair.Create('symbol', LName)));
+      end;
+      if LV is TJSONArray then
+        for var LItem in TJSONArray(LV) do
+          if LItem is TJSONObject then
+            LItems.Add(TJSONObject(LItem.Clone))
+          else if (LItem is TJSONString) and (Trim(LItem.Value) <> '') then
+            LItems.Add(TJSONObject.Create(TJSONPair.Create('symbol',
+              Trim(LItem.Value))))
+          else
+            raise EToolError.Create('a target is a name ("TFoo.Bar") or an '
+              + 'object: {"symbol": ..., "new_name": ...}, or file + line + '
+              + 'name in place of symbol');
+      if LItems.Count = 0 then
+        raise EToolError.Create('`targets` is empty');
+      for var LItem in LItems do
+      begin
+        if LItem.GetValue('targets') <> nil then
+          raise EToolError.Create('a target holds no `targets` of its own');
+        CheckArguments('rename', LItem);
+        if (LItem.GetValue('kind') = nil) and (ArgStr(AArgs, 'kind') <> '') then
+          LItem.AddPair('kind', ArgStr(AArgs, 'kind'));
+        AddItem(LItem);
+      end;
+    end
+    else
+      AddItem(AArgs);
+    Result := LAsks.ToArray;
+  finally
+    LParsed.Free;
+    LItems.Free;
+    LAsks.Free;
+    LBySite.Free;
+  end;
+end;
+
+// The plan of ASet.Asks[AAsk] in every analysis holding it, merged into
+// ASet. PasTree's own refusals end in "nothing planned." - said once.
+procedure PlanRenameAsk(AWs: TMcpWorkspace; ASet: TRenameSet; AAsk: Integer);
+var
+  LAsk: TRenameAsk;
+  LId: TSymId;
+  LOk: Boolean;
+  LErr, LFileName, LWho: string;
   LOne: TArray<TPasRenameEdit>;
   LOneCarried: TArray<TPasCarriedRename>;
   LOneFamily: TArray<TPasRenameFamilyMember>;
-  LFamily: TList<TPasRenameFamilyMember>;
-  LOk: Boolean;
-  LId: TSymId;
-  LSb: TStringBuilder;
-  LLimit, LCompiled, LRows, LFileCount, LFormEdits, LShown, LRowLine: Integer;
-  LInactive: TList<TPasInactiveUse>;
   LOneInactive: TArray<TPasInactiveUse>;
+  LMine: TDictionary<string, Boolean>;
+
+  procedure AddEdit(const AE: TPasRenameEdit);
+  var
+    LKey: string;
+    LAt: Integer;
+    LRow: TRenameRow;
+  begin
+    LKey := Format('%s:%d:%d', [LowerCase(AE.FilePath), AE.Line, AE.Col]);
+    if not LMine.TryAdd(LKey, True) then
+      Exit;
+    if SameText(TPath.GetExtension(AE.FilePath), '.dcu') then
+    begin
+      if ASet.Seen.TryAdd('dcu:' + LKey, True) then
+        Inc(ASet.Compiled);
+      Exit;
+    end;
+    Inc(LAsk.Edits);
+    if ASet.Sites.TryGetValue(LKey, LAt) then
+    begin
+      if not SameStr(ASet.Rows[LAt].Edit.NewText, AE.NewText) or
+         (ASet.Rows[LAt].Edit.Len <> AE.Len) then
+        raise EToolError.CreateFmt('%s:%d:%d (%s) would be written %s by the '
+          + 'rename of %s and %s by that of %s - nothing is renamed',
+          [AWs.RelPath(AE.FilePath), AE.Line, AE.Col, AE.OldText,
+          ASet.Rows[LAt].Edit.NewText, ASet.Asks[ASet.Rows[LAt].Ask].Target.Name,
+          AE.NewText, LAsk.Target.Name]);
+      Exit;
+    end;
+    LRow.Edit := AE;
+    LRow.Expected := LAsk.NewName;
+    LRow.Ask := AAsk;
+    ASet.Sites.Add(LKey, ASet.Rows.Count);
+    ASet.Rows.Add(LRow);
+  end;
+
+begin
+  LAsk := ASet.Asks[AAsk];
+  LWho := IfThen(Length(ASet.Asks) > 1, Format(' (%d of %d)', [AAsk + 1,
+    Length(ASet.Asks)]), '');
+  LMine := TDictionary<string, Boolean>.Create;
+  try
+    LFileName := '';
+    for var LA in AWs.Analyses do
+    begin
+      LId := LAsk.Target.Ids[LA.Index];
+      if LId.Mid < 0 then
+        Continue;
+      LOneCarried := nil;
+      LOneFamily := nil;
+      if LAsk.Target.Kind = tkUnit then
+        LOk := QPlanUnitRename(AWs, LA, LA.Proj.ModelFile(LId.Mid),
+          LAsk.NewName, LOne, LFileName, LOneInactive, LErr)
+      else
+        LOk := QPlanRename(AWs, LA, LId.Mid, LId.Sym, LAsk.NewName, LOne,
+          LOneCarried, LOneFamily, LOneInactive, LErr);
+      // The name written in a branch these defines leave out: PasTree lists
+      // it beside the plan (never a refusal since 0.98.0); a library's
+      // include file is not the group's to edit.
+      for var LU in LOneInactive do
+        if AWs.IsOwnFile(LU.FilePath) and ASet.Seen.TryAdd(Format(
+           'inactive:%s:%d:%d', [LowerCase(LU.FilePath), LU.Line, LU.Col]),
+           True) then
+          ASet.Inactive.Add(LU);
+      for var LF in LOneFamily do
+        if ASet.Seen.TryAdd('family:' + LowerCase(LF.TypeName + '.' + LF.Name),
+           True) then
+          ASet.Family.Add(LF);
+      if not LOk then
+        raise EToolError.Create(Format('rename of %s to %s%s refused%s: %s%s',
+          [LAsk.Target.Name, LAsk.NewName, LWho, IfThen(AWs.Analyses.Count > 1,
+          ' (analysis ' + IntToStr(LA.Index) + ')', ''), LErr,
+          IfThen(EndsText('nothing planned.', LErr), '',
+          ' - nothing is planned')]));
+      for var LE in LOne do
+        AddEdit(LE);
+      for var LC in LOneCarried do
+        if ASet.Seen.TryAdd('carried:' + LowerCase(LC.OldName), True) then
+          ASet.Carried.Add(LC);
+    end;
+    if (LAsk.Target.Kind = tkUnit) and (LFileName <> '') then
+    begin
+      LAsk.FileName := LFileName;
+      if not DprojRenameEdits(AWs, LAsk.Target.DeclFile, LFileName, LOne,
+         LErr) then
+        raise EToolError.Create(Format('rename of %s to %s%s refused: %s - '
+          + 'nothing is planned', [LAsk.Target.Name, LAsk.NewName, LWho,
+          LErr]));
+      for var LE in LOne do
+        AddEdit(LE);
+    end;
+  finally
+    LMine.Free;
+  end;
+  ASet.Asks[AAsk] := LAsk;
+end;
+
+// The members named after a renamed one by Delphi's conventions - a
+// property's field F<Name>, its accessors Get<Name>/Set<Name>, and the other
+// way round - that no rename of the call takes: a family rename named them
+// one by one (a field report: 9 calls, `find *OldVisits*` first to collect
+// them). Said, not renamed: the convention is a guess.
+function RenameKinNote(AWs: TMcpWorkspace; ASet: TRenameSet): string;
+const
+  MAX_ASKS = 20;
+var
+  LLeaf, LBase, LOwner: string;
+  LMore: Integer;
+  LTaken: TDictionary<string, Boolean>;
+  LKin: TList<string>;
+begin
+  Result := '';
+  if Length(ASet.Asks) > MAX_ASKS then
+    Exit;
+  LTaken := TDictionary<string, Boolean>.Create;
+  LKin := TList<string>.Create;
+  try
+    for var LAsk in ASet.Asks do
+      LTaken.AddOrSetValue(LowerCase(LAsk.Target.Name), True);
+    for var LF in ASet.Family do
+      LTaken.AddOrSetValue(LowerCase(LF.TypeName + '.' + LF.Name), True);
+    for var LAsk in ASet.Asks do
+    begin
+      if (LAsk.Target.Kind <> tkSymbol) or (Pos('.', LAsk.Target.Name) = 0) then
+        Continue;
+      LLeaf := RenameLeaf(LAsk.Target);
+      LOwner := Copy(LAsk.Target.Name, 1, Length(LAsk.Target.Name) -
+        Length(LLeaf) - 1);
+      LBase := LLeaf;
+      if (Length(LLeaf) > 1) and (LLeaf[1] = 'F') and LLeaf[2].IsUpper then
+        LBase := Copy(LLeaf, 2, MaxInt)
+      else if (Length(LLeaf) > 3) and (StartsText('Get', LLeaf) or
+         StartsText('Set', LLeaf)) and LLeaf[4].IsUpper then
+        LBase := Copy(LLeaf, 4, MaxInt);
+      for var LName in [LBase, 'F' + LBase, 'Get' + LBase, 'Set' + LBase] do
+      begin
+        if SameText(LName, LLeaf) or LTaken.ContainsKey(LowerCase(LOwner + '.'
+           + LName)) then
+          Continue;
+        for var LC in ResolveName(AWs, LOwner + '.' + LName, '', True, 3,
+          LMore, False) do
+          if LTaken.TryAdd(LowerCase(LC.Name), True) then
+            LKin.Add(Format('%s (%s)', [LC.Name, LC.Head]));
+      end;
+    end;
+    if LKin.Count > 0 then
+      Result := Format('(named after it and not renamed: %s - add them to '
+        + '`targets`, or rename the lot with `from` + `to` and a pattern '
+        + '`symbol`)', [string.Join(', ', LKin.ToArray)]);
+  finally
+    LKin.Free;
+    LTaken.Free;
+  end;
+end;
+
+// The notes under a plan or a written rename: what was carried along, the
+// family taken along, a unit's file name, compiled units, the lines in
+// uncompiled branches (every one, as rows), a module root's Name, the
+// members named after a renamed one.
+function RenameNotes(AWs: TMcpWorkspace; ASet: TRenameSet; ALimit: Integer;
+  AWritten: Boolean): string;
+var
+  LSb: TStringBuilder;
+  LText, LFile: string;
   LInArr: TArray<TPasInactiveUse>;
+  LId: TSymId;
   LVarX: TSemaXType;
-  LArr: TArray<TPasRenameEdit>;
+begin
+  LSb := TStringBuilder.Create;
+  try
+    if ASet.Carried.Count > 0 then
+    begin
+      LText := '';
+      for var LC in ASet.Carried do
+        LText := LText + IfThen(LText <> '', ', ', '') + LC.OldName + ' -> '
+          + LC.NewName;
+      LSb.AppendLine(Format('(carried along, as the form designer renames '
+        + 'them%s: %s)', [IfThen(AWritten, '', ' - their edits are in the '
+        + 'rows above'), LText]));
+    end;
+    // The methods tied to it by name, renamed with it (PasTree's
+    // RenameFamily): one alone is E2137 at an override, E2291 at an
+    // implementing class, or - a bare inherited - a call that compiles and
+    // stops reaching it.
+    if ASet.Family.Count > 0 then
+    begin
+      LText := '';
+      for var LF in ASet.Family do
+        LText := LText + IfThen(LText <> '', ', ', '') + Format('%s.%s (%s)',
+          [LF.TypeName, LF.Name, RENAME_FAMILY_WHY[LF.Why]]);
+      LSb.AppendLine(Format('(taken along under the new name - renamed alone, '
+        + 'each would break the build or, through a bare inherited, silently '
+        + 'stop a call%s: %s)', [IfThen(AWritten, '', '; their edits are in '
+        + 'the rows above'), LText]));
+    end;
+    if not AWritten then
+      for var LAsk in ASet.Asks do
+        if LAsk.FileName <> '' then
+          LSb.AppendLine(Format('(the unit''s file must be called %s for it to '
+            + 'compile - `rename` without `plan` renames it%s; an `in` path or '
+            + '.dproj entry naming it is in the rows above)', [LAsk.FileName,
+            IfThen(FileExists(ChangeFileExt(LAsk.Target.DeclFile, '.dfm')),
+            ', the form file beside it with it', '')]));
+    if ASet.Compiled > 0 then
+      LSb.AppendLine(Format('(+%d in compiled units without source, not '
+        + '%s)', [ASet.Compiled, IfThen(AWritten, 'written', 'planned')]));
+    // Every place, as rows: the agent renames each by hand or leaves a
+    // namesake - a count and a few file:line names left it searching.
+    if ASet.Inactive.Count > 0 then
+    begin
+      LInArr := ASet.Inactive.ToArray;
+      TArray.Sort<TPasInactiveUse>(LInArr,
+        TComparer<TPasInactiveUse>.Construct(
+        function(const L, R: TPasInactiveUse): Integer
+        begin
+          Result := CompareText(L.FilePath, R.FilePath);
+          if Result = 0 then
+            Result := L.Line - R.Line;
+          if Result = 0 then
+            Result := L.Col - R.Col;
+        end));
+      LSb.AppendLine(Format('lines to check - not %s: in branches this '
+        + 'configuration does not compile the old name is written %s, none '
+        + 'resolved (a namesake, or a use to rename by hand - left, the build '
+        + 'that compiles the branch breaks); line:column, the line as it '
+        + 'reads:', [IfThen(AWritten, 'written', 'in the plan'),
+        Plural(Length(LInArr), 'more time')]));
+      LFile := '';
+      for var LIdx := 0 to Min(High(LInArr), ALimit - 1) do
+      begin
+        if not SameText(LInArr[LIdx].FilePath, LFile) then
+        begin
+          LFile := LInArr[LIdx].FilePath;
+          LSb.AppendLine(AWs.RelPath(LFile));
+        end;
+        LSb.AppendLine(Format('  %d:%d  %s', [LInArr[LIdx].Line,
+          LInArr[LIdx].Col, LInArr[LIdx].LineText.Trim]));
+      end;
+      if Length(LInArr) > ALimit then
+        LSb.AppendLine(Format('... %d more lines to check (raise `limit`)',
+          [Length(LInArr) - ALimit]));
+    end;
+    // A module's class or its variable: other forms reach its components
+    // through its root's Name, which this rename leaves.
+    for var LAsk in ASet.Asks do
+      if (LAsk.Target.Kind = tkSymbol) and ((LAsk.Target.Head = 'class') or
+         (LAsk.Target.Head = 'var')) then
+        for var LA in AWs.Analyses do
+        begin
+          LId := LAsk.Target.Ids[LA.Index];
+          if LId.Mid < 0 then
+            Continue;
+          LText := '';
+          if LAsk.Target.Head = 'class' then
+            LText := ModuleNameNote(AWs, LA, LId.Mid, LId.Sym)
+          else
+          begin
+            LVarX := LA.Proj.CanonTypeX(LA.Proj.DeclTypeX(LId.Mid, LId.Sym));
+            if XValid(LVarX) then
+              LText := ModuleNameNote(AWs, LA, LVarX.UnitId, LVarX.Sym);
+          end;
+          if LText <> '' then
+            LSb.AppendLine(LText);
+          Break;
+        end;
+    LText := RenameKinNote(AWs, ASet);
+    if LText <> '' then
+      LSb.AppendLine(LText);
+    Result := LSb.ToString.TrimRight;
+  finally
+    LSb.Free;
+  end;
+end;
+
+// The 0-based offset of each line's first character in AText: a line ends
+// at CR LF, LF or a lone CR, as the lexer reads it.
+function LineStartsOf(const AText: string): TArray<Integer>;
+var
+  LList: TList<Integer>;
+  LI: Integer;
+begin
+  LList := TList<Integer>.Create;
+  try
+    LList.Add(0);
+    LI := 1;
+    while LI <= Length(AText) do
+    begin
+      if AText[LI] = #13 then
+      begin
+        if (LI < Length(AText)) and (AText[LI + 1] = #10) then
+          Inc(LI);
+        LList.Add(LI);
+      end
+      else if AText[LI] = #10 then
+        LList.Add(LI);
+      Inc(LI);
+    end;
+    Result := LList.ToArray;
+  finally
+    LList.Free;
+  end;
+end;
+
+// The diagnostics of the group's own units, keyed so the rename does not
+// make one new: by file, line, code and the message with each old name read
+// as its new one (a column moves with a name's length).
+procedure CollectOwnDiags(AWs: TMcpWorkspace; const AOld, ANew: TArray<string>;
+  ADiags: TDictionary<string, THit>);
+var
+  LDiagFile, LMsg, LKey: string;
+  LM: TPasSemaModel;
+  LH: THit;
+begin
+  for var LA in AWs.Analyses do
+  begin
+    if LA.Proj = nil then
+      Continue;
+    for var LMid := 0 to LA.Proj.ModelCount - 1 do
+    begin
+      if not AWs.IsOwnFile(LA.Proj.ModelFile(LMid)) then
+        Continue;
+      LM := LA.Proj.Model(LMid);
+      for var LD in LM.Diags do
+      begin
+        if LD.Msg = '' then
+          Continue;
+        if (LD.FileId >= 0) and (LD.FileId <= High(LM.Tree.Source.FileNames))
+        then
+          LDiagFile := LM.Tree.Source.FileNames[LD.FileId]
+        else
+          LDiagFile := LA.Proj.ModelFile(LMid);
+        LMsg := LD.Msg;
+        for var LI := 0 to High(AOld) do
+          LMsg := ReplaceWord(LMsg, AOld[LI], ANew[LI]);
+        LKey := Format('%s|%d|%s|%s', [LowerCase(LDiagFile), LD.Line, LD.Code,
+          LMsg]);
+        if ADiags.ContainsKey(LKey) then
+          Continue;
+        LH := Default(THit);
+        LH.FilePath := LDiagFile;
+        LH.Line := LD.Line;
+        LH.Col := LD.Col;
+        LH.Snippet := LD.Msg;
+        ADiags.Add(LKey, LH);
+      end;
+    end;
+  end;
+end;
+
+// The plan written: every file read again, each edit checked against the
+// text it replaces (a file changed since the analysis refuses the whole
+// rename, nothing written), then each file written in its encoding and line
+// breaks (`format`'s WriteLikeFile), a unit's file (and its form file)
+// renamed. Then the index reads the files again, and a diagnostic the
+// rename added in the group's own units - a name that collides with one
+// visible at an edit, a use the plan could not see - puts every file back
+// and refuses with them: on the fixture, TCircle renamed to an existing
+// TSquare wrote cleanly and broke three lines. A unit rename
+// changes a .dproj, which reloads the group: that check is the next call's.
+function ApplyRename(AWs: TMcpWorkspace; ASet: TRenameSet;
+  const ARows: TArray<TRenameRow>; out AFileLines: TArray<string>): string;
+var
+  LOuts: TList<TRenameFileOut>;
+  LOut: TRenameFileOut;
+  LHow, LText, LOldPath, LNewPath, LCheck, LRefusal: string;
+  LStarts: TArray<Integer>;
+  LEdits: TPasTextEdits;
+  LEdit: TPasTextEdit;
+  LFirst, LLast, LOff: Integer;
+  LMoves: TList<TPair<string, string>>;
+  LUnit: Boolean;
+  LOld, LNew, LWritten, LChangedBefore, LOthers, LFailed: TArray<string>;
+  LBefore, LAfter: TDictionary<string, THit>;
+  LAdded: TList<THit>;
+  LArr: TArray<THit>;
+  LSb: TStringBuilder;
+begin
+  AFileLines := nil;
+  LRefusal := '';
+  LOuts := TList<TRenameFileOut>.Create;
+  LMoves := TList<TPair<string, string>>.Create;
+  LBefore := TDictionary<string, THit>.Create;
+  LAfter := TDictionary<string, THit>.Create;
+  LAdded := TList<THit>.Create;
+  LSb := TStringBuilder.Create;
+  try
+    // Read and checked, all of it, before anything is written.
+    LFirst := 0;
+    while LFirst <= High(ARows) do
+    begin
+      LLast := LFirst;
+      while (LLast < High(ARows)) and SameText(ARows[LLast + 1].Edit.FilePath,
+        ARows[LFirst].Edit.FilePath) do
+        Inc(LLast);
+      LOut := Default(TRenameFileOut);
+      LOut.Path := ARows[LFirst].Edit.FilePath;
+      if not FileExists(LOut.Path) then
+        raise EToolError.CreateFmt('%s is gone since it was analyzed - nothing '
+          + 'is renamed; call again', [AWs.RelPath(LOut.Path)]);
+      LOut.Bytes := TFile.ReadAllBytes(LOut.Path);
+      LText := TPasSourceManager.DecodeBytes(LOut.Bytes, LHow);
+      if LHow <> '' then
+        raise EToolError.CreateFmt('%s reads %s - written back it would '
+          + 'change more than the rename; nothing is renamed (`plan: true` '
+          + 'lists the edits)', [AWs.RelPath(LOut.Path), LHow.Replace('|',
+          ' ')]);
+      LStarts := LineStartsOf(LText);
+      LEdits := nil;
+      for var LI := LFirst to LLast do
+      begin
+        var LE := ARows[LI].Edit;
+        LOff := -1;
+        if (LE.Line >= 1) and (LE.Line <= Length(LStarts)) then
+          LOff := LStarts[LE.Line - 1] + LE.Col - 1;
+        if (LOff < 0) or not SameStr(Copy(LText, LOff + 1, LE.Len),
+           LE.OldText) then
+          raise EToolError.CreateFmt('%s:%d:%d does not read "%s" - the file '
+            + 'changed since it was analyzed; nothing is renamed, call again',
+            [AWs.RelPath(LE.FilePath), LE.Line, LE.Col, LE.OldText]);
+        LEdit.Start := LOff;
+        LEdit.Len := LE.Len;
+        LEdit.Text := LE.NewText;
+        LEdits := LEdits + [LEdit];
+      end;
+      LOut.Text := PasApplyEdits(LText, LEdits);
+      LOut.Edits := LLast - LFirst + 1;
+      LOuts.Add(LOut);
+      LFirst := LLast + 1;
+    end;
+    // A unit's file to the name it needs, its form file beside it with it.
+    LUnit := False;
+    for var LAsk in ASet.Asks do
+    begin
+      if LAsk.Target.Kind <> tkUnit then
+        Continue;
+      LUnit := True;
+      if (LAsk.FileName = '') or SameStr(TPath.GetFileName(
+         LAsk.Target.DeclFile), LAsk.FileName) then
+        Continue;
+      LOldPath := LAsk.Target.DeclFile;
+      LNewPath := TPath.Combine(TPath.GetDirectoryName(LOldPath),
+        LAsk.FileName);
+      for var LExt in ['', '.dfm', '.fmx'] do
+      begin
+        if LExt <> '' then
+        begin
+          LOldPath := ChangeFileExt(LAsk.Target.DeclFile, LExt);
+          LNewPath := ChangeFileExt(LNewPath, LExt);
+          if not FileExists(LOldPath) then
+            Continue;
+        end;
+        if FileExists(LNewPath) and not SameText(LNewPath, LOldPath) then
+          raise EToolError.CreateFmt('%s exists - the unit''s file cannot be '
+            + 'renamed to it; nothing is renamed', [AWs.RelPath(LNewPath)]);
+        LMoves.Add(TPair<string, string>.Create(LOldPath, LNewPath));
+      end;
+    end;
+    // Before: what the group's own units report now.
+    LOld := nil;
+    LNew := nil;
+    for var LAsk in ASet.Asks do
+    begin
+      LOld := LOld + [RenameLeaf(LAsk.Target)];
+      LNew := LNew + [LAsk.NewName];
+    end;
+    for var LC in ASet.Carried do
+    begin
+      LOld := LOld + [LC.OldName];
+      LNew := LNew + [LC.NewName];
+    end;
+    if not LUnit then
+      CollectOwnDiags(AWs, LOld, LNew, LBefore);
+    LChangedBefore := AWs.ChangedFiles;
+    // Written.
+    LWritten := nil;
+    for var LO in LOuts do
+    begin
+      try
+        WriteLikeFile(LO.Path, LO.Bytes, LO.Text, LHow);
+      except
+        on E: Exception do
+          raise EToolError.CreateFmt('writing %s failed (%s)%s - the rename '
+            + 'is half done: put the files back (git checkout) or finish it '
+            + 'by hand', [AWs.RelPath(LO.Path), E.Message, IfThen(LWritten <>
+            nil, '; written before it: ' + string.Join(', ', LWritten), '')]);
+      end;
+      LWritten := LWritten + [AWs.RelPath(LO.Path)];
+      AFileLines := AFileLines + [Format('  %s  %s', [AWs.RelPath(LO.Path),
+        Plural(LO.Edits, 'edit')])];
+    end;
+    for var LM in LMoves do
+    begin
+      try
+        TFile.Move(LM.Key, LM.Value);
+      except
+        on E: Exception do
+          raise EToolError.CreateFmt('renaming %s to %s failed (%s) - the '
+            + 'edits are written: rename the file by hand', [AWs.RelPath(
+            LM.Key), TPath.GetFileName(LM.Value), E.Message]);
+      end;
+      LSb.AppendLine(Format('(file renamed: %s -> %s)', [AWs.RelPath(LM.Key),
+        AWs.RelPath(LM.Value)]));
+    end;
+    // After: the index reads the files again now - the next call would, and
+    // its note would name them as edits of someone else's - and what the
+    // rename added is said. Nothing here may send the tool round again: the
+    // rename is written.
+    if LUnit then
+      LSb.AppendLine('(a unit''s rename changes its project files - the next '
+        + 'call reloads the group; run `compile`)')
+    else
+      try
+        AWs.EnsureFresh(LCheck);
+        LOthers := nil;
+        for var LF in AWs.ChangedFiles do
+          if (IndexText(LF, LChangedBefore) < 0) and
+             (IndexText(AWs.RelPath(LF), LWritten) < 0) then
+            LOthers := LOthers + [AWs.RelPath(LF)];
+        if LOthers <> nil then
+          LSb.AppendLine(Format('(changed on disk too, not by this rename: %s)',
+            [string.Join(', ', LOthers)]));
+        CollectOwnDiags(AWs, LNew, LNew, LAfter);
+        // An internal failure of the index is no collision: the unit's
+        // analysis stopped, so it was not checked - said, not put back
+        // (on the client group an edited unit that included a .inc failed
+        // so after any edit, a hand one too).
+        LFailed := nil;
+        for var LPair in LAfter do
+          if not LBefore.ContainsKey(LPair.Key) then
+            if LPair.Value.Snippet.StartsWith('Internal failure') then
+            begin
+              if IndexText(AWs.RelPath(LPair.Value.FilePath), LFailed) < 0 then
+                LFailed := LFailed + [AWs.RelPath(LPair.Value.FilePath)];
+            end
+            else
+              LAdded.Add(LPair.Value);
+        if (LAdded.Count = 0) and (LFailed <> nil) then
+          LSb.AppendLine(Format('checked after writing: no diagnostic added, '
+            + 'but the index''s analysis of %s failed after the edit, so %s '
+            + 'not checked - run `compile`', [string.Join(', ', LFailed),
+            IfThen(Length(LFailed) = 1, 'it is', 'they are')]))
+        else if LAdded.Count = 0 then
+          LSb.AppendLine('checked after writing: no diagnostic added in the '
+            + 'group''s own units - `compile` builds it')
+        else
+        begin
+          LArr := LAdded.ToArray;
+          TArray.Sort<THit>(LArr, TComparer<THit>.Construct(
+            function(const L, R: THit): Integer
+            begin
+              Result := CompareText(L.FilePath, R.FilePath);
+              if Result = 0 then
+                Result := L.Line - R.Line;
+              if Result = 0 then
+                Result := L.Col - R.Col;
+            end));
+          // Put back: the rename is all or nothing, and the bytes read are
+          // the files as they were - `git checkout` would take the
+          // developer's other changes in them too.
+          LRefusal := Format('nothing is renamed: written, the rename added %s '
+            + 'in the group''s own units - the new name collides with one '
+            + 'visible there, or a use the plan could not see; every file is '
+            + 'put back as it was:', [Plural(Length(LArr), 'diagnostic')]);
+          for var LI := 0 to Min(High(LArr), 19) do
+            LRefusal := LRefusal + sLineBreak + Format('  %s:%d:%d: %s', [
+              AWs.RelPath(LArr[LI].FilePath), LArr[LI].Line, LArr[LI].Col,
+              LArr[LI].Snippet]);
+          if Length(LArr) > 20 then
+            LRefusal := LRefusal + sLineBreak + Format('  ... %d more',
+              [Length(LArr) - 20]);
+          LRefusal := LRefusal + sLineBreak + '(another name; `plan: true` '
+            + 'lists the edits)';
+          for var LO in LOuts do
+            TFile.WriteAllBytes(LO.Path, LO.Bytes);
+          AWs.EnsureFresh(LCheck);
+        end;
+      except
+        on E: Exception do
+          LSb.AppendLine(Format('(not checked after writing: %s - run '
+            + '`diagnostics` or `compile`)', [E.Message]));
+      end;
+    if LRefusal <> '' then
+      raise EToolError.Create(LRefusal);
+    Result := LSb.ToString.TrimRight;
+  finally
+    LSb.Free;
+    LAdded.Free;
+    LAfter.Free;
+    LBefore.Free;
+    LMoves.Free;
+    LOuts.Free;
+  end;
+end;
+
+// The line of ARows[AFirst] as it reads after every edit on it. Each edit's
+// Snippet is its own rename's line - two renames on one line (a property
+// and the field it reads) need the file's line and both: read once per file
+// (ATexts), as it is on disk.
+function RenameLineAfter(const ARows: TArray<TRenameRow>; AFirst: Integer;
+  ATexts: TDictionary<string, string>): string;
+var
+  LLast, LFrom, LTo, LDelta: Integer;
+  LText, LHow: string;
+  LStarts: TArray<Integer>;
+begin
+  Result := ARows[AFirst].Edit.Snippet;
+  LLast := AFirst;
+  while (LLast < High(ARows)) and SameText(ARows[LLast + 1].Edit.FilePath,
+    ARows[AFirst].Edit.FilePath) and (ARows[LLast + 1].Edit.Line =
+    ARows[AFirst].Edit.Line) do
+    Inc(LLast);
+  for var LI := AFirst + 1 to LLast do
+    if ARows[LI].Ask <> ARows[AFirst].Ask then
+    begin
+      if not ATexts.TryGetValue(ARows[AFirst].Edit.FilePath, LText) then
+      begin
+        LText := TPasSourceManager.DecodeBytes(TFile.ReadAllBytes(
+          ARows[AFirst].Edit.FilePath), LHow);
+        ATexts.Add(ARows[AFirst].Edit.FilePath, LText);
+      end;
+      LStarts := LineStartsOf(LText);
+      if ARows[AFirst].Edit.Line > Length(LStarts) then
+        Exit;
+      LFrom := LStarts[ARows[AFirst].Edit.Line - 1];
+      if ARows[AFirst].Edit.Line < Length(LStarts) then
+        LTo := LStarts[ARows[AFirst].Edit.Line]
+      else
+        LTo := Length(LText);
+      Result := Copy(LText, LFrom + 1, LTo - LFrom).TrimRight([#13, #10]);
+      // Left to right, each shifted by the edits before it.
+      LDelta := 0;
+      for var LJ := AFirst to LLast do
+      begin
+        var LE := ARows[LJ].Edit;
+        Result := Copy(Result, 1, LE.Col - 1 + LDelta) + LE.NewText
+          + Copy(Result, LE.Col + LE.Len + LDelta, MaxInt);
+        Inc(LDelta, Length(LE.NewText) - LE.Len);
+      end;
+      Exit;
+    end;
+end;
+
+// PasTree's PlanRename / PlanUnitRename in every analysis that holds each
+// symbol, merged by site: a unit two projects share is analyzed twice and
+// its edits are the same edits. One analysis refusing refuses the rename -
+// the refusals are all-or-nothing in PasTree for the same reason (a partly
+// applied rename is a build break), and a group, or a batch, is no
+// different. Written unless `plan`; the plan is the edits as rows.
+function ToolRename(AWs: TMcpWorkspace; AArgs: TJSONObject): string;
+var
+  LSet: TRenameSet;
+  LPlanOnly, LBatch: Boolean;
+  LLimit, LFileCount, LFormEdits, LRows, LShown, LRowLine: Integer;
+  LArr: TArray<TRenameRow>;
+  LSb: TStringBuilder;
+  LFile, LForms, LCols, LRowTags, LPreview, LNotes, LApplied,
+    LOutside: string;
+  LFileLines: TArray<string>;
+  LTargets: TArray<TTarget>;
+  LTexts: TDictionary<string, string>;
 
   procedure Flush;
   begin
@@ -7396,262 +8336,163 @@ var
   end;
 
 begin
-  LNew := ArgStr(AArgs, 'new_name');
-  if LNew = '' then
-    raise EToolError.Create('give `new_name`: what the symbol (or unit) is '
-      + 'to be called');
-  LT := ResolveOne(AWs, AArgs);
-  if LT.Kind in [tkBuiltin, tkDefine] then
-    raise EToolError.Create(Format('`%s` is %s: its name is the compiler''s, '
-      + 'not something this project can rename', [LT.Name,
-      IfThen(LT.Kind = tkBuiltin, 'a compiler builtin', 'a conditional '
-      + 'symbol')]));
+  LPlanOnly := ArgBool(AArgs, 'plan', False);
   LLimit := EnsureRange(ArgInt(AArgs, 'limit', 2000), 0, 50000);
-  LEdits := TList<TPasRenameEdit>.Create;
-  LCarried := TList<TPasCarriedRename>.Create;
-  LFamily := TList<TPasRenameFamilyMember>.Create;
-  LInactive := TList<TPasInactiveUse>.Create;
-  LSeen := TDictionary<string, Boolean>.Create;
+  LSet := TRenameSet.Create;
   LSb := TStringBuilder.Create;
+  LTexts := TDictionary<string, string>.Create;
   try
-    LCompiled := 0;
-    LFileName := '';
-    for var LA in AWs.Analyses do
-    begin
-      LId := LT.Ids[LA.Index];
-      if LId.Mid < 0 then
-        Continue;
-      LOneCarried := nil;
-      LOneFamily := nil;
-      if LT.Kind = tkUnit then
-        LOk := QPlanUnitRename(AWs, LA, LA.Proj.ModelFile(LId.Mid), LNew, LOne,
-          LFileName, LOneInactive, LErr)
-      else
-        LOk := QPlanRename(AWs, LA, LId.Mid, LId.Sym, LNew, LOne, LOneCarried,
-          LOneFamily, LOneInactive, LErr);
-      // The name written in a branch these defines leave out: PasTree lists
-      // it beside the plan (never a refusal since 0.98.0); a library's
-      // include file is not the group's to edit.
-      for var LU in LOneInactive do
-        if AWs.IsOwnFile(LU.FilePath) and LSeen.TryAdd(Format(
-           'inactive:%s:%d:%d', [LowerCase(LU.FilePath), LU.Line, LU.Col]),
-           True) then
-          LInactive.Add(LU);
-      for var LF in LOneFamily do
-        if LSeen.TryAdd('family:' + LowerCase(LF.TypeName + '.' + LF.Name),
-           True) then
-          LFamily.Add(LF);
-      // PasTree's own refusals of what a plan cannot read end in "nothing
-      // planned." - said once.
-      if not LOk then
-        raise EToolError.Create(Format('rename of %s to %s refused%s: %s%s',
-          [LT.Name, LNew, IfThen(AWs.Analyses.Count > 1,
-          ' (analysis ' + IntToStr(LA.Index) + ')', ''), LErr,
-          IfThen(EndsText('nothing planned.', LErr), '',
-          ' - nothing is planned')]));
-      for var LE in LOne do
-        if LSeen.TryAdd(Format('%s:%d:%d', [LowerCase(LE.FilePath), LE.Line,
-           LE.Col]), True) then
-        begin
-          if SameText(TPath.GetExtension(LE.FilePath), '.dcu') then
-            Inc(LCompiled)
-          else
-            LEdits.Add(LE);
-        end;
-      for var LC in LOneCarried do
-        if LSeen.TryAdd('carried:' + LowerCase(LC.OldName), True) then
-          LCarried.Add(LC);
-    end;
-    if (LT.Kind = tkUnit) and (LFileName <> '') then
-    begin
-      if not DprojRenameEdits(AWs, LT.DeclFile, LFileName, LOne, LErr) then
-        raise EToolError.Create(Format('rename of %s to %s refused: %s - '
-          + 'nothing is planned', [LT.Name, LNew, LErr]));
-      LEdits.AddRange(LOne);
-    end;
-    LArr := LEdits.ToArray;
-    TArray.Sort<TPasRenameEdit>(LArr, TComparer<TPasRenameEdit>.Construct(
-      function(const L, R: TPasRenameEdit): Integer
+    LSet.Asks := RenameAsks(AWs, AArgs);
+    LBatch := Length(LSet.Asks) > 1;
+    for var LI := 0 to High(LSet.Asks) do
+      PlanRenameAsk(AWs, LSet, LI);
+    LArr := LSet.Rows.ToArray;
+    TArray.Sort<TRenameRow>(LArr, TComparer<TRenameRow>.Construct(
+      function(const L, R: TRenameRow): Integer
       begin
-        Result := CompareText(L.FilePath, R.FilePath);
+        Result := CompareText(L.Edit.FilePath, R.Edit.FilePath);
         if Result = 0 then
-          Result := L.Line - R.Line;
+          Result := L.Edit.Line - R.Edit.Line;
         if Result = 0 then
-          Result := L.Col - R.Col;
+          Result := L.Edit.Col - R.Edit.Col;
       end));
+    // Two renames' edits overlapping on one line: neither can be written.
+    for var LI := 1 to High(LArr) do
+      if SameText(LArr[LI].Edit.FilePath, LArr[LI - 1].Edit.FilePath) and
+         (LArr[LI].Edit.Line = LArr[LI - 1].Edit.Line) and
+         (LArr[LI].Edit.Col < LArr[LI - 1].Edit.Col + LArr[LI - 1].Edit.Len)
+      then
+        raise EToolError.CreateFmt('%s:%d: the renames of %s and %s edit the '
+          + 'same text - nothing is renamed', [AWs.RelPath(
+          LArr[LI].Edit.FilePath), LArr[LI].Edit.Line,
+          LSet.Asks[LArr[LI - 1].Ask].Target.Name,
+          LSet.Asks[LArr[LI].Ask].Target.Name]);
     LFormEdits := 0;
     LFileCount := 0;
     LFile := '';
-    for var LE in LArr do
+    for var LR in LArr do
     begin
-      if LE.FormKind <> fskNone then
+      if LR.Edit.FormKind <> fskNone then
         Inc(LFormEdits);
-      if not SameText(LE.FilePath, LFile) then
+      if not SameText(LR.Edit.FilePath, LFile) then
       begin
-        LFile := LE.FilePath;
+        LFile := LR.Edit.FilePath;
         Inc(LFileCount);
       end;
     end;
     LForms := '';
     if LFormEdits > 0 then
       LForms := Format(', %d of them in form files', [LFormEdits]);
-    LSb.AppendLine(Format('rename %s (%s) declared at %s:%d to %s - %d edits '
-      + 'in %d files%s', [LT.Name, LT.Head, AWs.RelPath(LT.DeclFile),
-      LT.DeclLine, LNew, Length(LArr), LFileCount, LForms]));
-    if Length(LArr) > 0 then
-      LSb.AppendLine('(line:column of the old text, then the line as it '
-        + 'reads after the edits; on a line with two columns apply the last '
-        + 'first)');
-    LFile := '';
-    LCols := '';
-    LRows := 0;
-    LShown := 0;
-    LRowLine := 0;
-    LRowTags := '';
-    LPreview := '';
-    for var LI := 0 to High(LArr) do
+    // Everything said from the analysis as it is before anything is
+    // written: the write makes the index read the files again.
+    LNotes := RenameNotes(AWs, LSet, LLimit, not LPlanOnly);
+    LTargets := nil;
+    for var LAsk in LSet.Asks do
+      LTargets := LTargets + [LAsk.Target];
+    LOutside := OutsideUsesNote(AWs, True, LTargets);
+    if not LPlanOnly then
+      LApplied := ApplyRename(AWs, LSet, LArr, LFileLines);
+    if not LBatch then
+      LSb.AppendLine(Format('%s %s (%s) declared at %s:%d to %s - %d edits in '
+        + '%d files%s%s', [IfThen(LPlanOnly, 'rename', 'renamed'),
+        LSet.Asks[0].Target.Name, LSet.Asks[0].Target.Head,
+        AWs.RelPath(LSet.Asks[0].Target.DeclFile),
+        LSet.Asks[0].Target.DeclLine, LSet.Asks[0].NewName, Length(LArr),
+        LFileCount, LForms, IfThen(LPlanOnly, '', ', written:')]))
+    else
     begin
-      var LE := LArr[LI];
-      var LNewLine := not SameText(LE.FilePath, LFile) or (LE.Line <> LRowLine);
-      if LNewLine then
-      begin
-        Flush;
-        if LRows >= LLimit then
-          Break;
-        Inc(LRows);
-        if not SameText(LE.FilePath, LFile) then
-        begin
-          LFile := LE.FilePath;
-          LSb.AppendLine(AWs.RelPath(LFile));
-        end;
-        LRowLine := LE.Line;
-        LRowTags := '';
-        LPreview := CleanLine(LE.Snippet);
-      end;
-      if LE.IsDecl and (Pos('declaration', LRowTags) = 0) then
-        LRowTags := LRowTags + IfThen(LRowTags <> '', ', ', '') + 'declaration';
-      if LE.FormKind <> fskNone then
-      begin
-        var LForm := IfThen(LE.FormObject <> '', LE.FormObject, '(form)');
-        if LE.FormProp <> '' then
-          LForm := LForm + '.' + LE.FormProp;
-        if Pos(LForm, LRowTags) = 0 then
-          LRowTags := LRowTags + IfThen(LRowTags <> '', ', ', '') + LForm;
-      end;
-      var LCol := IntToStr(LE.Col);
-      // A rename carried along, or a unit's bare leaf, is not the new name.
-      if not SameText(LE.NewText, LNew) then
-        LCol := Format('%s (%s -> %s)', [LCol, LE.OldText, LE.NewText]);
-      LCols := LCols + IfThen(LCols <> '', ', ', '') + LCol;
-      Inc(LShown);
+      LSb.AppendLine(Format('%s %d declarations - %d edits in %d files%s%s',
+        [IfThen(LPlanOnly, 'rename', 'renamed'), Length(LSet.Asks),
+        Length(LArr), LFileCount, LForms, IfThen(LPlanOnly, '', ', written')]));
+      for var LAsk in LSet.Asks do
+        LSb.AppendLine(Format('  %s (%s) at %s:%d -> %s  %s', [LAsk.Target.Name,
+          LAsk.Target.Head, AWs.RelPath(LAsk.Target.DeclFile),
+          LAsk.Target.DeclLine, LAsk.NewName, Plural(LAsk.Edits, 'edit')]));
+      if not LPlanOnly then
+        LSb.AppendLine('files:');
     end;
-    Flush;
-    if LShown < Length(LArr) then
-      LSb.AppendLine(Format('... %d more edits (raise `limit` - a plan cut '
-        + 'here is not the whole rename)', [Length(LArr) - LShown]));
-    if LCarried.Count > 0 then
+    if not LPlanOnly then
     begin
-      LForms := '';
-      for var LC in LCarried do
-        LForms := LForms + IfThen(LForms <> '', ', ', '') + LC.OldName
-          + ' -> ' + LC.NewName;
-      LSb.AppendLine(Format('(carried along, as the form designer renames '
-        + 'them - their edits are in the rows above: %s)', [LForms]));
-    end;
-    // The methods tied to it by name, renamed with it (PasTree's
-    // RenameFamily): one alone is E2137 at an override, E2291 at an
-    // implementing class, or - a bare inherited - a call that compiles and
-    // stops reaching it.
-    if LFamily.Count > 0 then
+      for var LLine in LFileLines do
+        LSb.AppendLine(LLine);
+      LSb.AppendLine('(each file in its own encoding and line breaks; one '
+        + 'open in RAD Studio is to be reloaded from disk - saved from an '
+        + 'editor buffer, it brings the old name back)');
+    end
+    else
     begin
-      LForms := '';
-      for var LF in LFamily do
-        LForms := LForms + IfThen(LForms <> '', ', ', '') + Format('%s.%s (%s)',
-          [LF.TypeName, LF.Name, RENAME_FAMILY_WHY[LF.Why]]);
-      LSb.AppendLine(Format('(taken along under the new name - renamed alone, '
-        + 'each would break the build or, through a bare inherited, silently '
-        + 'stop a call; their edits are in the rows above: %s)', [LForms]));
-    end;
-    if LFileName <> '' then
-      LSb.AppendLine(Format('(the unit''s file must be called %s for it to '
-        + 'compile - rename it, this plan does not touch files; an `in` '
-        + 'path or .dproj entry naming it is in the rows above%s)',
-        [LFileName, IfThen(FileExists(ChangeFileExt(LT.DeclFile, '.dfm')),
-        '; the form file beside it follows it', '')]));
-    if LCompiled > 0 then
-      LSb.AppendLine(Format('(+%d in compiled units without source, not '
-        + 'planned)', [LCompiled]));
-    // Every place, as rows: the agent renames each by hand or leaves a
-    // namesake - a count and a few file:line names left it searching.
-    if LInactive.Count > 0 then
-    begin
-      LInArr := LInactive.ToArray;
-      TArray.Sort<TPasInactiveUse>(LInArr,
-        TComparer<TPasInactiveUse>.Construct(
-        function(const L, R: TPasInactiveUse): Integer
-        begin
-          Result := CompareText(L.FilePath, R.FilePath);
-          if Result = 0 then
-            Result := L.Line - R.Line;
-          if Result = 0 then
-            Result := L.Col - R.Col;
-        end));
-      LSb.AppendLine(Format('lines to check - not in the plan: in branches '
-        + 'this configuration does not compile the old name is written %s, '
-        + 'none resolved (a namesake, or a use to rename by hand - left, the '
-        + 'build that compiles the branch breaks); line:column, the line as '
-        + 'it reads:', [Plural(Length(LInArr), 'more time')]));
+      if Length(LArr) > 0 then
+        LSb.AppendLine('(line:column of the old text, then the line as it '
+          + 'reads after the edits; on a line with two columns apply the last '
+          + 'first; nothing is written - without `plan` the rename writes '
+          + 'them)');
       LFile := '';
-      for var LIdx := 0 to Min(High(LInArr), LLimit - 1) do
+      LCols := '';
+      LRows := 0;
+      LShown := 0;
+      LRowLine := 0;
+      LRowTags := '';
+      LPreview := '';
+      for var LI := 0 to High(LArr) do
       begin
-        if not SameText(LInArr[LIdx].FilePath, LFile) then
+        var LE := LArr[LI].Edit;
+        if not SameText(LE.FilePath, LFile) or (LE.Line <> LRowLine) then
         begin
-          LFile := LInArr[LIdx].FilePath;
-          LSb.AppendLine(AWs.RelPath(LFile));
-        end;
-        LSb.AppendLine(Format('  %d:%d  %s', [LInArr[LIdx].Line,
-          LInArr[LIdx].Col, LInArr[LIdx].LineText.Trim]));
-      end;
-      if Length(LInArr) > LLimit then
-        LSb.AppendLine(Format('... %d more lines to check (raise `limit`)',
-          [Length(LInArr) - LLimit]));
-    end;
-    if LT.Kind = tkSymbol then
-    begin
-      // A module's class or its variable: other forms reach its components
-      // through its root's Name, which this rename leaves.
-      if (LT.Head = 'class') or (LT.Head = 'var') then
-        for var LA in AWs.Analyses do
-        begin
-          LId := LT.Ids[LA.Index];
-          if LId.Mid < 0 then
-            Continue;
-          LForms := '';
-          if LT.Head = 'class' then
-            LForms := ModuleNameNote(AWs, LA, LId.Mid, LId.Sym)
-          else
+          Flush;
+          if LRows >= LLimit then
+            Break;
+          Inc(LRows);
+          if not SameText(LE.FilePath, LFile) then
           begin
-            LVarX := LA.Proj.CanonTypeX(LA.Proj.DeclTypeX(LId.Mid, LId.Sym));
-            if XValid(LVarX) then
-              LForms := ModuleNameNote(AWs, LA, LVarX.UnitId, LVarX.Sym);
+            LFile := LE.FilePath;
+            LSb.AppendLine(AWs.RelPath(LFile));
           end;
-          if LForms <> '' then
-            LSb.AppendLine(LForms);
+          LRowLine := LE.Line;
+          LRowTags := '';
+          LPreview := CleanLine(RenameLineAfter(LArr, LI, LTexts));
+        end;
+        if LE.IsDecl and (Pos('declaration', LRowTags) = 0) then
+          LRowTags := LRowTags + IfThen(LRowTags <> '', ', ', '')
+            + 'declaration';
+        if LE.FormKind <> fskNone then
+        begin
+          var LForm := IfThen(LE.FormObject <> '', LE.FormObject, '(form)');
+          if LE.FormProp <> '' then
+            LForm := LForm + '.' + LE.FormProp;
+          if Pos(LForm, LRowTags) = 0 then
+            LRowTags := LRowTags + IfThen(LRowTags <> '', ', ', '') + LForm;
+        end;
+        var LCol := IntToStr(LE.Col);
+        // A rename carried along, or a unit's bare leaf, is not the new name.
+        if not SameText(LE.NewText, LArr[LI].Expected) then
+          LCol := Format('%s (%s -> %s)', [LCol, LE.OldText, LE.NewText]);
+        LCols := LCols + IfThen(LCols <> '', ', ', '') + LCol;
+        Inc(LShown);
+      end;
+      Flush;
+      if LShown < Length(LArr) then
+        LSb.AppendLine(Format('... %d more edits (raise `limit` - a plan cut '
+          + 'here is not the whole rename)', [Length(LArr) - LShown]));
+    end;
+    if LNotes <> '' then
+      LSb.AppendLine(LNotes);
+    if LPlanOnly then
+    begin
+      for var LAsk in LSet.Asks do
+        if LAsk.Target.Kind = tkSymbol then
+        begin
+          LSb.AppendLine('(not checked: whether the new name collides with a '
+            + 'name visible at an edit - written, the rename checks it)');
           Break;
         end;
-      LSb.AppendLine('(not checked: whether the new name collides with a '
-        + 'name visible at an edit - `compile` or `diagnostics` after the '
-        + 'edits says)');
-    end;
-    Result := WithNote(LSb.ToString.TrimRight, OutsideUsesNote(AWs, True,
-      [LT]));
+    end
+    else if LApplied <> '' then
+      LSb.AppendLine(LApplied);
+    Result := WithNote(LSb.ToString.TrimRight, LOutside);
   finally
+    LTexts.Free;
     LSb.Free;
-    LSeen.Free;
-    LInactive.Free;
-    LCarried.Free;
-    LFamily.Free;
-    LEdits.Free;
+    LSet.Free;
   end;
 end;
 
@@ -10238,7 +11079,7 @@ begin
   if not IsRoutineTarget(LT) then
     raise EToolError.CreateFmt('%s is a %s - `change_plan` takes a routine '
       + '(what a change of its parameters or result must touch); '
-      + '`references` lists the uses of anything, `rename_plan` renames it',
+      + '`references` lists the uses of anything, `rename` renames it',
       [LT.Name, LT.Head]);
   if not LT.Own then
     raise EToolError.CreateFmt('%s is declared in a library (%s) - its '
@@ -16506,8 +17347,6 @@ end;
   one's assignments), on the files as they are after the `uses` edits,
   parsed with the defines of the analysis holding them; a row that cannot
   go safely is kept and said why. }
-procedure WriteLikeFile(const APath: string; const AOld: TBytes;
-  const AText: string; out AHow: string); forward;
 
 function LintApplySymbols(AWs: TMcpWorkspace; const ARows: TArray<TLintRow>;
   out AFiles: Integer; out ANotes: TArray<string>): Integer;
@@ -23011,9 +23850,16 @@ const
     + '"limit":{"type":"integer","description":"Max rows over all levels '
     + '(default 150; 0: the counts and notes alone, no rows)"}}}},' +
 
-    '{"name":"rename_plan","description":"Every edit a rename needs, as '
-    + 'line:column positions to apply yourself - nothing is written: the '
-    + 'declaration, every use by resolved identity (a namesake is left '
+    '{"name":"rename","description":"Renames a symbol or a unit: every edit '
+    + 'it needs is written, each file in its own encoding and line breaks, '
+    + 'and the index checks the result - the diagnostics the rename added '
+    + '(a collision with a name visible at an edit) are listed. `plan: '
+    + 'true` writes nothing and lists the edits as line:column rows. '
+    + 'Several at once: `targets` ([{\"symbol\":\"TFoo.Bar\",\"new_name\":'
+    + '\"Baz\"}, ...]), or `from` + `to` - each name with `from` written '
+    + '`to` - where `symbol` may be a pattern (TFoo.*Old*, A*|B*) naming '
+    + 'every own declaration it matches; one plan, all or nothing. The '
+    + 'edits: the declaration, every use by resolved identity (a namesake is left '
     + 'alone, an overloaded routine renames the overload given), a class''s '
     + 'name in its methods'' implementation headers, the paired parameter '
     + 'names of a forward or implementation header, every link of a '
@@ -23022,19 +23868,31 @@ const
     + 'component''s own handlers (Button1Click) are carried along under '
     + 'their new names, as the form designer does. A unit (pass the unit '
     + 'name or its file) is renamed in its header and every `uses` item, '
-    + 'the file name it needs is said, and the `in` paths and .dproj '
-    + 'entries naming its file are edits. Refused whole, with the reason, '
+    + 'the `in` paths and .dproj entries naming its file, and its file (a '
+    + 'form file beside it with it). Refused whole, with the reason, '
     + 'for what cannot be renamed safely: a library source, a read-only '
     + 'file, a binary or unreadable form file, a published property or '
-    + 'enum value a form spells, a `uses` alias. Lines in branches the '
-    + 'configuration does not compile are listed to check, not planned. '
-    + 'Name collisions are not checked - run `compile` after the edits.",'
+    + 'enum value a form spells, a `uses` alias, a file changed since it '
+    + 'was read. Lines in branches the configuration does not compile are '
+    + 'listed to check, not written; so are the members named after a '
+    + 'renamed one (FBar, SetBar of a property Bar) that the call leaves. '
+    + 'Run `compile` after it.",'
     + '"inputSchema":{"type":"object","properties":{' + TARGET_PROPS + ','
     + '"new_name":{"type":"string","description":"The new name, without '
     + 'qualifiers (a unit may be dotted: Acme.Utils)"},'
+    + '"from":{"type":"string","description":"With `to`, in place of '
+    + '`new_name`: the part of each name to replace (any case) - '
+    + 'OldVisits in ShowOldVisitsAction"},'
+    + '"to":{"type":"string","description":"What `from` becomes"},'
+    + '"targets":{"type":"array","description":"Several renames in one plan, '
+    + 'in place of `symbol`/`file`/`line`/`name`/`new_name`: objects with '
+    + 'what one rename takes ({\"symbol\":...,\"new_name\":...}, file + '
+    + 'line + name in place of symbol), or names when `from` + `to` are '
+    + 'given","items":{}},'
+    + '"plan":{"type":"boolean","description":"Write nothing: the edits as '
+    + 'line:column rows, each with the line as it reads after"},'
     + '"limit":{"type":"integer","description":"Max source lines in the '
-    + 'plan (default 2000; a cut plan is not the whole rename)"}},'
-    + '"required":["new_name"]}},' +
+    + 'plan (default 2000; a cut plan is not the whole rename)"}}}},' +
 
     '{"name":"change_plan","description":"What a change of a routine''s '
     + 'parameters or result must touch, in one answer - before editing a '
@@ -23462,8 +24320,10 @@ begin
     + 'runs (instead of reading the .dfm and its ancestors''), `unit_deps` '
     + 'its uses graph (with `root`: through which units a program takes it '
     + 'in, and which entry removed drops it), `diagnostics` checks name '
-    + 'resolution after edits, `rename_plan` the edits of a rename - code '
-    + 'and form lines - to apply yourself, `change_plan` what a change of a '
+    + 'resolution after edits, `rename` renames - every code and form line, '
+    + 'several names at once (`targets`, or a pattern with `from` + `to`), '
+    + 'written and checked (`plan: true`: the edits only), `change_plan` '
+    + 'what a change of a '
     + 'routine''s parameters or result must touch - its overrides, the '
     + 'interface methods it implements and their implementations, each '
     + 'header, and every call, `defines` whether a line between {$IFDEF}s '
@@ -23501,7 +24361,6 @@ end;
 // analysis under the ids the tool held (light mode, SPEC 9.9) - runs it again:
 // each run finds more of its demand met. The last run, should the queries
 // keep changing it, answers partially (NotSearched said).
-procedure CheckArguments(const AName: string; AArgs: TJSONObject); forward;
 
 // Several targets in one call (SPEC 9.2.6): `targets` - names, or objects
 // with what one call of the tool takes - each answered as a call of its own,
@@ -24167,8 +25026,8 @@ begin
         Result := ToolCallers(AWs, AArgs)
       else if AName = 'callees' then
         Result := ToolCallees(AWs, AArgs)
-      else if AName = 'rename_plan' then
-        Result := ToolRenamePlan(AWs, AArgs)
+      else if AName = 'rename' then
+        Result := ToolRename(AWs, AArgs)
       else if AName = 'change_plan' then
         Result := ToolChangePlan(AWs, AArgs)
       else if AName = 'impact' then
@@ -24199,6 +25058,10 @@ begin
         Result := ToolMetrics(AWs, AArgs)
       else if AName = 'format' then
         Result := ToolFormat(AWs, AArgs)
+      // Named in notes and prompts written before 0.67.0.
+      else if AName = 'rename_plan' then
+        raise EToolError.Create('`rename_plan` is now `rename`: it writes the '
+          + 'edits and checks them; `plan: true` lists them as rename_plan did')
       else
         raise EToolError.Create('unknown tool: ' + AName);
     finally

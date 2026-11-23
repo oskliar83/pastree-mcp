@@ -631,29 +631,29 @@ Check 'unit_deps' (Block $b 'unit_deps') @('uShapes is used by 3 units', 'AppB\u
 Check 'diagnostics' (Block $b 'diagnostics') @('no diagnostics')
 Check 'ambiguous' (Block $b 'references {"symbol":"Area"}') @('is ambiguous - 5 declarations', 'IShape.Area', 'TBigCircle.Area')
 Check 'unknown' (Block $b 'definition {"symbol":"NoSuchThing"}') @('no declaration named `NoSuchThing`', 'a local or a parameter is addressed by `file` + `line` + `name`')
-# rename_plan: a class (its name in the implementation headers), a component
+# rename (plan: true): a class (its name in the implementation headers), a component
 # with its handlers carried along and the form lines, a handler, a unit, then
 # the empty case (a declaration nothing uses), an overload, and the refusals.
-Check 'rename_plan class' (Block $b 'rename_plan {"symbol":"TCircle"') @('to TRound - 6 edits in 3 files', "Shared\uShapes.pas`n  21:3  [declaration]  TRound = class(TShape)`n  47:13  constructor TRound.Create", '  53:10  function TRound.Area: Double;', '  11:22  TBigCircle = class(TRound)')
-Check 'rename_plan component' (Block $b 'rename_plan {"symbol":"TfrmMain.btnSave"') @('to btnOK - 11 edits in 4 files, 5 of them in form files', '  4:13  [btnSave]  inherited btnOK: TButton', '  14:15 (btnSaveClick -> btnOKClick)  [chkConfirm.OnClick]  OnClick = btnOKClick', '  45:20 (btnSaveClick -> btnOKClick)  procedure TfrmMain.btnOKClick', '(carried along, as the form designer renames them - their edits are in the rows above: btnSaveClick -> btnOKClick)')
-Check 'rename_plan handler' (Block $b 'rename_plan {"symbol":"TfrmMain.btnSaveClick"') @('to SaveClicked - 5 edits in 3 files, 3 of them in form files', '  39:15  [btnSave.OnClick]  OnClick = SaveClicked', '  20:15  [declaration]  procedure SaveClicked(Sender: TObject);') @('carried along')
+Check 'rename class' (Block $b 'rename {"symbol":"TCircle"') @('to TRound - 6 edits in 3 files', "Shared\uShapes.pas`n  21:3  [declaration]  TRound = class(TShape)`n  47:13  constructor TRound.Create", '  53:10  function TRound.Area: Double;', '  11:22  TBigCircle = class(TRound)')
+Check 'rename component' (Block $b 'rename {"symbol":"TfrmMain.btnSave"') @('to btnOK - 11 edits in 4 files, 5 of them in form files', '  4:13  [btnSave]  inherited btnOK: TButton', '  14:15 (btnSaveClick -> btnOKClick)  [chkConfirm.OnClick]  OnClick = btnOKClick', '  45:20 (btnSaveClick -> btnOKClick)  procedure TfrmMain.btnOKClick', '(carried along, as the form designer renames them - their edits are in the rows above: btnSaveClick -> btnOKClick)')
+Check 'rename handler' (Block $b 'rename {"symbol":"TfrmMain.btnSaveClick"') @('to SaveClicked - 5 edits in 3 files, 3 of them in form files', '  39:15  [btnSave.OnClick]  OnClick = SaveClicked', '  20:15  [declaration]  procedure SaveClicked(Sender: TObject);') @('carried along')
 # A unit's `in '...'` path is an edit of its file name, the directory kept
 # (PasTree 0.87.0), and so is a member's .dproj entry (uMembers): left, each
 # names a file the rename removed - F2613, and an index of a missing unit.
-Check 'rename_plan unit' (Block $b 'rename_plan {"symbol":"uShapes"') @('to uShapesNew - 5 edits in 4 files', "AppB\AppB.dpr`n  8:3, 25 (uShapes.pas -> uShapesNew.pas)  uShapesNew in '..\Shared\uShapesNew.pas',", '  1:6  [declaration]  unit uShapesNew;', '(the unit''s file must be called uShapesNew.pas for it to compile')
-Check 'rename_plan unit dproj' (Block $b 'rename_plan {"symbol":"uMembers"') @('to uMembership - 4 edits in 3 files', "AppA\AppA.dpr`n  7:3, 16 (uMembers.pas -> uMembership.pas)  uMembership in 'uMembership.pas';", "AppA\AppA.dproj`n  15:32 (uMembers.pas -> uMembership.pas)  <DCCReference Include=`"uMembership.pas`"/>")
-Check 'rename_plan overloads refused' (Block $b 'rename_plan {"symbol":"TQuiet.Hush"') @('`TQuiet.Hush` names 2 overloads of one routine - pass `file` + `line` + `name`')
-Check 'rename_plan one overload' (Block $b 'rename_plan {"file":"AppA/uMembers.pas"') @('to Quieten - ', '[declaration]  procedure Quieten(const S: string); overload;') @('procedure Quieten(A: Integer)')
-Check 'rename_plan nothing uses it' (Block $b 'rename_plan {"symbol":"TfrmMain.NeverBound"') @('to Unbound - 2 edits in 1 files', '  23:15  [declaration]  procedure Unbound(Sender: TObject);')
+Check 'rename unit' (Block $b 'rename {"symbol":"uShapes"') @('to uShapesNew - 5 edits in 4 files', "AppB\AppB.dpr`n  8:3, 25 (uShapes.pas -> uShapesNew.pas)  uShapesNew in '..\Shared\uShapesNew.pas',", '  1:6  [declaration]  unit uShapesNew;', '(the unit''s file must be called uShapesNew.pas for it to compile')
+Check 'rename unit dproj' (Block $b 'rename {"symbol":"uMembers"') @('to uMembership - 4 edits in 3 files', "AppA\AppA.dpr`n  7:3, 16 (uMembers.pas -> uMembership.pas)  uMembership in 'uMembership.pas';", "AppA\AppA.dproj`n  15:32 (uMembers.pas -> uMembership.pas)  <DCCReference Include=`"uMembership.pas`"/>")
+Check 'rename overloads refused' (Block $b 'rename {"symbol":"TQuiet.Hush"') @('`TQuiet.Hush` names 2 overloads of one routine - pass `file` + `line` + `name`')
+Check 'rename one overload' (Block $b 'rename {"file":"AppA/uMembers.pas"') @('to Quieten - ', '[declaration]  procedure Quieten(const S: string); overload;') @('procedure Quieten(A: Integer)')
+Check 'rename nothing uses it' (Block $b 'rename {"symbol":"TfrmMain.NeverBound"') @('to Unbound - 2 edits in 1 files', '  23:15  [declaration]  procedure Unbound(Sender: TObject);')
 # The name written in a branch not compiled: a plan of the live uses and the
 # lines to check, each a row with its line - PasTree's AInactive (0.97.0
 # refused the whole plan instead), in its own unit and in a unit using it.
-Check 'rename_plan inactive' (Block $b 'rename_plan {"symbol":"TCountBox.BoxCount"') @('to BoxTotal - 4 edits in 1 files', '  118:37  if ''BoxCount'' = '''' then Result := BoxTotal else Result := 0;', 'lines to check - not in the plan: in branches this configuration does not compile the old name is written 1 more time, none resolved', "AppB\uBoxes.pas`n  122:13  Result := BoxCount + 1;") @('refused')
-Check 'rename_plan inactive other unit' (Block $b 'rename_plan {"symbol":"NeverCalled"') @('to NeverRun - 2 edits in 1 files', "it reads:`nAppB\uLint.pas`n  44:5  NeverCalled;") @('refused')
-Check 'rename_plan same name' (Block $b 'rename_plan {"symbol":"TCircle.Radius"') @('refused: The new name is the same as the old one. - nothing is planned')
-Check 'rename_plan reserved word' (Block $b 'rename_plan {"symbol":"TCircle","new_name":"begin"') @('"begin" is not a valid identifier. - nothing is planned')
-Check 'rename_plan library' (Block $b 'rename_plan {"symbol":"TStringList"') @('is a library source (RTL/VCL or third-party) - its identifiers cannot be renamed from here. - nothing is planned')
-Check 'rename_plan no name' (Block $b 'rename_plan {"symbol":"TCircle"}') @('give `new_name`')
+Check 'rename inactive' (Block $b 'rename {"symbol":"TCountBox.BoxCount"') @('to BoxTotal - 4 edits in 1 files', '  118:37  if ''BoxCount'' = '''' then Result := BoxTotal else Result := 0;', 'lines to check - not in the plan: in branches this configuration does not compile the old name is written 1 more time, none resolved', "AppB\uBoxes.pas`n  122:13  Result := BoxCount + 1;") @('refused')
+Check 'rename inactive other unit' (Block $b 'rename {"symbol":"NeverCalled"') @('to NeverRun - 2 edits in 1 files', "it reads:`nAppB\uLint.pas`n  44:5  NeverCalled;") @('refused')
+Check 'rename same name' (Block $b 'rename {"symbol":"TCircle.Radius"') @('refused: The new name is the same as the old one. - nothing is planned')
+Check 'rename reserved word' (Block $b 'rename {"symbol":"TCircle","new_name":"begin"') @('"begin" is not a valid identifier. - nothing is planned')
+Check 'rename library' (Block $b 'rename {"symbol":"TStringList"') @('is a library source (RTL/VCL or third-party) - its identifiers cannot be renamed from here. - nothing is planned')
+Check 'rename no name' (Block $b 'rename {"symbol":"TCircle","plan":true}') @('give `new_name`')
 # A dotted unit whose last segment names a routine it exports (AppB\Lib.Notes):
 # the bare call is the routine's (PasTree 0.85.1), the dotted name the unit's
 # (not Unit.Member read as a subsequence), `kind: unit` lists units - the empty
@@ -662,15 +662,30 @@ Check 'references dotted unit leaf' (Block $b 'references {"symbol":"Lib.Notes.N
 Check 'find dotted unit' (Block $b 'find {"query":"Lib.Notes"}') @('AppB\Lib.Notes.pas:1  Lib.Notes (unit)  unit Lib.Notes;') @('(procedure)')
 Check 'find kind unit' (Block $b 'find {"query":"*Notes","kind":"unit"}') @('AppB\Lib.Notes.pas:1  Lib.Notes (unit)') @('(procedure)')
 Check 'find kind unit none' (Block $b 'find {"query":"NoSuchUnit","kind":"unit"}') @('no declaration of kind unit matches `NoSuchUnit`')
-Check 'rename_plan unit by file' (Block $b 'rename_plan {"file":"AppB/Lib.Notes.pas"') @('rename Lib.Notes (unit) declared at AppB\Lib.Notes.pas:1 to Lib.Memo - 3 edits in 2 files', "AppB\AppB.dpr`n  10:81, 95 (Lib.Notes.pas -> Lib.Memo.pas)  ",'  1:6  [declaration]  unit Lib.Memo;')
+Check 'rename unit by file' (Block $b 'rename {"file":"AppB/Lib.Notes.pas"') @('rename Lib.Notes (unit) declared at AppB\Lib.Notes.pas:1 to Lib.Memo - 3 edits in 2 files', "AppB\AppB.dpr`n  10:81, 95 (Lib.Notes.pas -> Lib.Memo.pas)  ",'  1:6  [declaration]  unit Lib.Memo;')
 # A unit's `uses` rows are code rows: the cut note counted them as form lines.
 Check 'references unit count only' (Block $b 'references {"symbol":"uShapes","limit":0}') @('3 references in 3 files', '(limit 0: 3 not listed)') @('form lines')
 # A method's family (PasTree 0.86.0): an interface method takes the class that
 # implements it and that method's overrides; an override takes the virtual it
 # overrides; a method tied to nothing takes nothing.
-Check 'rename_plan family interface' (Block $b 'rename_plan {"symbol":"IShape.Area"') @('to Surface - 11 edits in 3 files', "AppB\uAppB.pas`n  13:14  function Surface: Double; override;", '  22:27  Result := 2 * inherited Surface;', '  17:14  function Surface: Double; virtual; abstract;', '  64:18  function TSquare.Surface: Double;', 'TShape.Area (the same interface method)', 'TBigCircle.Area (the same virtual method)')
-Check 'rename_plan family override' (Block $b 'rename_plan {"symbol":"TBigBox.Changed"') @('to Modified - ', 'procedure Modified; virtual;', 'procedure TBigBox.Modified;', 'TShapeBox.Changed (the same virtual method)')
-Check 'rename_plan family none' (Block $b 'rename_plan {"symbol":"TShape.Describe"') @('to Explain - 3 edits in 2 files') @('taken along')
+Check 'rename family interface' (Block $b 'rename {"symbol":"IShape.Area"') @('to Surface - 11 edits in 3 files', "AppB\uAppB.pas`n  13:14  function Surface: Double; override;", '  22:27  Result := 2 * inherited Surface;', '  17:14  function Surface: Double; virtual; abstract;', '  64:18  function TSquare.Surface: Double;', 'TShape.Area (the same interface method)', 'TBigCircle.Area (the same virtual method)')
+Check 'rename family override' (Block $b 'rename {"symbol":"TBigBox.Changed"') @('to Modified - ', 'procedure Modified; virtual;', 'procedure TBigBox.Modified;', 'TShapeBox.Changed (the same virtual method)')
+Check 'rename family none' (Block $b 'rename {"symbol":"TShape.Describe"') @('to Explain - 3 edits in 2 files') @('taken along')
+# Several at once (0.67.0): a pattern with from/to - a field and its property,
+# one line holding both renames read as it will be; a property alone names
+# the field after it; targets in one plan; a site asked two ways, targets
+# beside new_name, a pattern with one new_name, `from` not in the name, a
+# pattern matching nothing, `from` without `to` - each refused; the old name.
+Check 'rename pattern' (Block $b 'rename {"symbol":"TCircle.*R*"') @('rename 2 declarations - 8 edits in 2 files', '  TCircle.FRadius (field) at Shared\uShapes.pas:23 -> FSize  6 edits', '  TCircle.Radius (property) at Shared\uShapes.pas:27 -> Size  2 edits', '  27:14, 34, 48  [declaration]  property Size: Double read FSize write FSize;') @('named after it')
+Check 'rename kin' (Block $b 'rename {"symbol":"TCircle.Radius","new_name":"Size"') @('to Size - 2 edits in 2 files', '(named after it and not renamed: TCircle.FRadius (field) - add them to `targets`')
+Check 'rename targets' (Block $b 'rename {"targets":[{"symbol":"TCircle","new_name":"TRound"},{"symbol":"TShape.Describe"') @('rename 2 declarations - 9 edits in 3 files', '  TCircle (class) at Shared\uShapes.pas:21 -> TRound  6 edits', '  TShape.Describe (function) at Shared\uShapes.pas:18 -> Explain  3 edits')
+Check 'rename targets twice' (Block $b 'rename {"targets":[{"symbol":"TCircle","new_name":"TRound"},{"symbol":"TCircle","new_name":"TDisc"}]') @('TCircle is asked to become both TRound and TDisc - nothing is renamed')
+Check 'rename targets with new_name' (Block $b 'rename {"targets":["TCircle"],"new_name"') @('`targets` takes the place of `new_name` - give it in each target')
+Check 'rename pattern new_name' (Block $b 'rename {"symbol":"TCircle.*","new_name"') @('`TCircle.*` names several declarations - give `from` + `to`')
+Check 'rename from not in name' (Block $b 'rename {"symbol":"TCircle","from":"Ring"') @('`from` "Ring" is not in the name of TCircle - give its `new_name`')
+Check 'rename pattern none' (Block $b 'rename {"symbol":"*Zzz*"') @('no declaration of the group''s own units matches `*Zzz*` with "Zzz" in its name - nothing is renamed')
+Check 'rename from alone' (Block $b 'rename {"symbol":"TCircle","from":"Circle"') @('`from` and `to` go together')
+Check 'rename_plan gone' (Block $b 'rename_plan {"symbol":"TCircle"') @('`rename_plan` is now `rename`')
 # change_plan: a virtual method's slot with the interface method it implements,
 # each header, every call of any of them; a getter's property; a handler handed
 # on and one a form binds; a bare inherited; an overload; nothing calling it; a
@@ -960,8 +975,8 @@ Check 'strict references unit' (Block $b 'references {"symbol":"uShapes"}') @('3
 Check 'strict unit_deps root' (Block $b 'unit_deps {"unit":"uShapes","root":"AppA"}') @('AppA takes uShapes in at 2 uses steps', 'also taken in by: AppB') @('AppF')
 Check 'strict unit_deps root own defines' (Block $b 'unit_deps {"unit":"uLintReg","root":"AppB"}') @('AppB takes uLintReg in') @('is analyzed with')
 # The shared unit is in both analyses: its edits are counted once.
-Check 'strict rename_plan' (Block $b 'rename_plan {"symbol":"TCircle","new_name":"TRound"') @('to TRound - 6 edits in 3 files')
-Check 'strict rename_plan unit' (Block $b 'rename_plan {"symbol":"uShapes"') @('to uShapesNew - 5 edits in 4 files')
+Check 'strict rename' (Block $b 'rename {"symbol":"TCircle","new_name":"TRound"') @('to TRound - 6 edits in 3 files')
+Check 'strict rename unit' (Block $b 'rename {"symbol":"uShapes"') @('to uShapesNew - 5 edits in 4 files')
 Check 'strict change_plan' (Block $b 'change_plan {"symbol":"TShape.Area"}') @('the signature on 8 lines in 2 files, 4 other routines tied to it; 3 calls in 3 routines')
 Check 'strict descendants' (Block $b 'related {"relation":"descendants"') @('descendants of TShape (Shared\uShapes.pas:15): 3', 'TBigCircle <- TCircle')
 Check 'strict lint' (Block $b 'lint {"limit":0}') @('14 findings in 8 files of 44 own units: unused-uses 12, uses-to-implementation 2 - 7 with a "but"')
@@ -1371,6 +1386,51 @@ Check 'lint apply' $lintParts[1] @('4 findings in 1 file of 1 own unit: unused-u
 Check 'lint applied' $lintParts[2] @('2 findings in 1 file of 1 own unit: unused-uses 2 - 2 with a "but"', 'unused-uses uLintInit', 'unused-uses uBoxes') @('uColors', 'uCells')
 Check 'lint applied text' $lintAfter @("uses`r`n  System.SysUtils,`r`n  System.Classes,`r`n  uLintInit,`r`n  uLintHelp,`r`n  uLintBase;`r`n", "uses`r`n  uLintMore,`r`n  uFlags,`r`n  uBoxes,`r`n  uLintAlias;`r`n")
 
+# ---- rename, written: a copy -----------------------------------------------------
+# A component (its form lines, its handler carried along), written in each
+# file's encoding and line breaks; a rename onto an existing name, written,
+# checked and put back byte for byte; a pattern; the index reading the result
+# with nothing added; a unit, its file renamed and the group reloaded.
+Write-Host '--- CLI, rename written'
+$rnCopy = Join-Path ([IO.Path]::GetTempPath()) ('pastree-mcp-smoke-rename-' + [Guid]::NewGuid().ToString('N'))
+$rnCalls = $rnCopy + '.calls'
+Copy-Item -Recurse $fixture $rnCopy
+try {
+    $rnShapes = Join-Path $rnCopy 'Shared\uShapes.pas'
+    [IO.File]::WriteAllText($rnCalls, (@(
+        'rename {"symbol":"TfrmMain.btnSave","new_name":"btnOK"}',
+        'rename {"symbol":"TCircle","new_name":"TSquare"}',
+        'rename {"symbol":"TCircle.*R*","from":"Radius","to":"Size"}',
+        'diagnostics {"file":"Shared/uShapes.pas"}',
+        'rename {"symbol":"uShapes","new_name":"uShapesNew"}',
+        'find {"query":"uShapesNew","kind":"unit"}') -join "`n") + "`n")
+    $ErrorActionPreference = 'Continue'
+    try {
+        $rnOut1 = (& $Exe --project (Join-Path $rnCopy 'Fixture.groupproj') --log none --script $rnCalls 2>$null | ForEach-Object { "$_" }) -join "`n"
+    }
+    finally { $ErrorActionPreference = 'Stop' }
+    $rnDfm = [IO.File]::ReadAllText((Join-Path $rnCopy 'AppF\uMainForm.dfm'))
+    $rnPas = [IO.File]::ReadAllText((Join-Path $rnCopy 'AppF\uMainForm.pas'))
+    $rnNew = Join-Path $rnCopy 'Shared\uShapesNew.pas'
+    $rnMoved = (Test-Path $rnNew) -and -not (Test-Path $rnShapes)
+    $rnShapesText = if (Test-Path $rnNew) { [IO.File]::ReadAllText($rnNew) } else { '' }
+}
+finally {
+    Remove-Item -Recurse -Force $rnCopy -ErrorAction SilentlyContinue
+    Remove-Item -Force $rnCalls -ErrorAction SilentlyContinue
+}
+$rnParts = $rnOut1 -split '(?m)^=== '
+Check 'rename written' $rnParts[1] @('renamed TfrmMain.btnSave (field) declared at AppF\uMainForm.pas:17 to btnOK - 11 edits in 4 files, 5 of them in form files, written:', '  AppF\uChildForm.dfm  3 edits', '  AppF\uMainForm.pas  5 edits', '(carried along, as the form designer renames them: btnSaveClick -> btnOKClick)', 'checked after writing: no diagnostic added')
+Check 'rename written dfm' $rnDfm @("object btnOK: TButton`r`n", "OnClick = btnOKClick`r`n") @('btnSave')
+Check 'rename written pas' $rnPas @("    btnOK: TButton;`r`n", "procedure TfrmMain.btnOKClick(Sender: TObject);`r`n") @('btnSave')
+Check 'rename collision put back' $rnParts[2] @('nothing is renamed: written, the rename added 3 diagnostics', "every file is put back as it was:`n  Shared\uShapes.pas:30:18: E2004 Identifier redeclared: 'TSquare'")
+Check 'rename pattern written' $rnParts[3] @('renamed 2 declarations - 8 edits in 2 files, written', 'checked after writing: no diagnostic added')
+Check 'rename written read again' $rnParts[4] @('no diagnostics in Shared\uShapes.pas')
+Check 'rename unit written' $rnParts[5] @('renamed uShapes (unit) declared at Shared\uShapes.pas:1 to uShapesNew - 5 edits in 4 files, written:', '(file renamed: Shared\uShapes.pas -> Shared\uShapesNew.pas)', 'the next call reloads the group')
+Check 'rename unit read again' $rnParts[6] @('Shared\uShapesNew.pas:1  uShapesNew (unit)')
+Check 'rename unit text' $rnShapesText @("unit uShapesNew;`r`n", "property Size: Double read FSize write FSize;`r`n", "TCircle = class(TShape)`r`n")
+if (-not $rnMoved) { Write-Host 'FAIL [rename unit written] the file was not renamed'; $script:failures++ }
+
 # ---- lint: a uses entry needed only by unused declarations -------------------------
 # tests\fixtures\extra\AppU, a copy: uAfter lists uDisk only for WriteDisk,
 # which nothing calls - the row names it and `apply` leaves it (removed
@@ -1608,7 +1668,7 @@ try {
     $stdin.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
     $r = Rpc 2 'tools/list' '{}'
     $names = ($r.result.tools | ForEach-Object { $_.name }) -join ','
-    Check 'tools/list' $names @('status', 'find', 'definition', 'source', 'members', 'references', 'callers', 'callees', 'impact', 'compile', 'related', 'outline', 'diagnostics', 'unit_deps', 'rename_plan', 'change_plan', 'defines', 'lint', 'metrics', 'format')
+    Check 'tools/list' $names @('status', 'find', 'definition', 'source', 'members', 'references', 'callers', 'callees', 'impact', 'compile', 'related', 'outline', 'diagnostics', 'unit_deps', 'rename', 'change_plan', 'defines', 'lint', 'metrics', 'format')
     $r = Rpc 3 'tools/call' '{"name":"related","arguments":{"relation":"creations","symbol":"TCircle"}}'
     Check 'call before edit' (ToolText $r) @('creations of TCircle', ': 1')
     if ($r.result.isError) { Write-Host 'FAIL call before edit reported isError'; $script:failures++ }

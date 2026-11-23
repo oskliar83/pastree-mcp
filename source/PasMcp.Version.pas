@@ -16,7 +16,7 @@ unit PasMcp.Version;
 interface
 
 const
-  PasTreeMcpVersion = '0.66.0';
+  PasTreeMcpVersion = '0.67.0';
   // 0.213.0: locals of a routine (uoLocals with types, a workspace overload
   // passing options) used only by dead nested routines or a dead local's
   // declaration are rows made by them; a local constant or type is no longer
