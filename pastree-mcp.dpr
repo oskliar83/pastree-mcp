@@ -28,7 +28,8 @@ program pastree_mcp;
   --build-dir <dir> (where `compile` builds; default %TEMP%\pastree-mcp),
   --light <dir> (repeats: a directory tree whose units are read
   interface-only, besides the installed library), --no-light (every unit in
-  full), --log <file|none>, --version.
+  full), --no-warnings (no hints and warnings from the index),
+  --log <file|none>, --version.
 
   - As a Claude Code PreToolUse hook: `pastree-mcp --hook`, alone - reads the
     hook's JSON from stdin, no project, no log (PasMcp.Hook).
@@ -78,6 +79,7 @@ var
   GAlso: TArray<string>;
   GLight: TArray<string>;
   GNoLight: Boolean;
+  GNoWarnings: Boolean;
   // --format-dcu: the style compiled units' generated source is laid out
   // by ('{}' the default style); '' leaves it as generated.
   GDcuStyle: string;
@@ -152,6 +154,8 @@ begin
       GLight := GLight + [Next]
     else if SameText(ParamStr(LIdx), '--no-light') then
       GNoLight := True
+    else if SameText(ParamStr(LIdx), '--no-warnings') then
+      GNoWarnings := True
     else if SameText(ParamStr(LIdx), '--format-dcu') then
     begin
       // The style may follow: `format`'s option fields as Name=value pairs
@@ -303,6 +307,7 @@ begin
   Result := TMcpWorkspace.Create(LProject, GStudio, GPlatformGiven, GConfig,
     GPolicy, GAlso);
   Result.SetLight(not GNoLight, GLight);
+  Result.SetWarnings(not GNoWarnings);
   SetDcuFormat(Result, GDcuStyle);
   Result.SetLaunch(Format('%s, the project found from the client''s root %s',
     [GetCurrentDir, ADir]));
@@ -361,6 +366,7 @@ begin
     if GNoProject <> '' then
       GWs.SetNoProject(GNoProject);
     GWs.SetLight(not GNoLight, GLight);
+    GWs.SetWarnings(not GNoWarnings);
     SetDcuFormat(GWs, GDcuStyle);
     GWs.SetLaunch(GetCurrentDir + IfThen(not GDiscovered, ', the project given '
       + 'by --project', IfThen(GNoProject <> '', ', no project found from it',

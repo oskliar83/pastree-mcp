@@ -16,7 +16,17 @@ unit PasMcp.Version;
 interface
 
 const
-  PasTreeMcpVersion = '0.67.0';
+  PasTreeMcpVersion = '0.68.0';
+  // 0.228.1: the index's hints and warnings (ReportOptions, 0.218.0 -
+  // 0.226.6; TPasDProj.WarnSwitches and CodePage - a compile error without
+  // them). 0.226.7: a module run over text-demoted units, which every edit
+  // here is, no longer raises an access violation in the hints pass.
+  // 0.228.0: the bodies below a unit's first error are judged - without it
+  // one error anywhere in a unit under edit silences the rows below it,
+  // and `diagnostics`' note says otherwise. 0.228.1: making a light unit
+  // full with hints on no longer counts its inline routines as changed -
+  // System's promotion was refused, and `callees TObject.Free` found no
+  // implementation.
   // 0.213.0: locals of a routine (uoLocals with types, a workspace overload
   // passing options) used only by dead nested routines or a dead local's
   // declaration are rows made by them; a local constant or type is no longer
@@ -95,7 +105,7 @@ const
   // overload (0.121.0). An older PasTree has no workspace (a compile error)
   // or a workspace whose demand misses a family (a silent light gap).
   // 0.117.1 before: light mode, promotion, LintPromotions (0.31.0).
-  cMinPasTreeVersion = '0.213.0';
+  cMinPasTreeVersion = '0.228.1';
 
 // 'pastree-mcp 0.1.0 (PasTree 0.50.1), built 2026-09-25 15:00' - the first
 // line of every log.

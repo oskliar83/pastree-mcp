@@ -88,6 +88,8 @@ uses
   PasTree.SourceManager,
   PasTree.Outline,
   PasTree.Sema.Model,
+  PasTree.Sema.Diagnostics,
+  PasTree.Warnings,
   PasTree.Sema.Project,
   PasTree.Sema.Nav,
   PasTree.Sema.Lint,
@@ -7965,9 +7967,34 @@ begin
   end;
 end;
 
-// The diagnostics of the group's own units, keyed so the rename does not
-// make one new: by file, line, code and the message with each old name read
-// as its new one (a column moves with a name's length).
+// A diagnostic's kind as a row's Tag: 'E', 'W' or 'H'. A warning the
+// project's settings raise to an error is an error (PasTree makes it one).
+function DiagKindTag(const ADiag: TSemaDiag): string;
+begin
+  case ADiag.Severity of
+    svWarning: Result := 'W';
+    svHint: Result := 'H';
+  else
+    Result := 'E';
+  end;
+end;
+
+// 0 an error, 1 a warning, 2 a hint, by a row's Tag: its kind, and in
+// `diagnostics` a '+' after it for a row made since the unit was first read.
+function KindRank(const ATag: string): Integer;
+begin
+  if ATag.StartsWith('W') then
+    Result := 1
+  else if ATag.StartsWith('H') then
+    Result := 2
+  else
+    Result := 0;
+end;
+
+// The diagnostics of the group's own units - errors, warnings and hints,
+// each row's Tag its kind - keyed so the rename does not make one new: by
+// file, line, code and the message with each old name read as its new one
+// (a column moves with a name's length).
 procedure CollectOwnDiags(AWs: TMcpWorkspace; const AOld, ANew: TArray<string>;
   ADiags: TDictionary<string, THit>);
 var
@@ -8005,6 +8032,7 @@ begin
         LH.Line := LD.Line;
         LH.Col := LD.Col;
         LH.Snippet := LD.Msg;
+        LH.Tag := DiagKindTag(LD);
         ADiags.Add(LKey, LH);
       end;
     end;
@@ -8035,12 +8063,24 @@ var
   LUnit: Boolean;
   LOld, LNew, LWritten, LChangedBefore, LOthers, LFailed: TArray<string>;
   LBefore, LAfter: TDictionary<string, THit>;
-  LAdded: TList<THit>;
+  LAdded, LHints: TList<THit>;
   LArr: TArray<THit>;
   LSb: TStringBuilder;
+  LErrors: Integer;
+  LByPlace: IComparer<THit>;
 begin
   AFileLines := nil;
   LRefusal := '';
+  LByPlace := TComparer<THit>.Construct(
+    function(const L, R: THit): Integer
+    begin
+      Result := CompareText(L.FilePath, R.FilePath);
+      if Result = 0 then
+        Result := L.Line - R.Line;
+      if Result = 0 then
+        Result := L.Col - R.Col;
+    end);
+  LHints := TList<THit>.Create;
   LOuts := TList<TRenameFileOut>.Create;
   LMoves := TList<TPair<string, string>>.Create;
   LBefore := TDictionary<string, THit>.Create;
@@ -8196,6 +8236,9 @@ begin
               if IndexText(AWs.RelPath(LPair.Value.FilePath), LFailed) < 0 then
                 LFailed := LFailed + [AWs.RelPath(LPair.Value.FilePath)];
             end
+            // A hint changes nothing a build does: a line of the answer.
+            else if LPair.Value.Tag = 'H' then
+              LHints.Add(LPair.Value)
             else
               LAdded.Add(LPair.Value);
         if (LAdded.Count = 0) and (LFailed <> nil) then
@@ -8205,26 +8248,33 @@ begin
             IfThen(Length(LFailed) = 1, 'it is', 'they are')]))
         else if LAdded.Count = 0 then
           LSb.AppendLine('checked after writing: no diagnostic added in the '
-            + 'group''s own units - `compile` builds it')
+            + 'group''s own units (errors and warnings) - `compile` builds it')
         else
         begin
           LArr := LAdded.ToArray;
-          TArray.Sort<THit>(LArr, TComparer<THit>.Construct(
-            function(const L, R: THit): Integer
-            begin
-              Result := CompareText(L.FilePath, R.FilePath);
-              if Result = 0 then
-                Result := L.Line - R.Line;
-              if Result = 0 then
-                Result := L.Col - R.Col;
-            end));
+          TArray.Sort<THit>(LArr, LByPlace);
+          LErrors := 0;
+          for var LOne in LArr do
+            if LOne.Tag = 'E' then
+              Inc(LErrors);
           // Put back: the rename is all or nothing, and the bytes read are
           // the files as they were - `git checkout` would take the
-          // developer's other changes in them too.
-          LRefusal := Format('nothing is renamed: written, the rename added %s '
-            + 'in the group''s own units - the new name collides with one '
-            + 'visible there, or a use the plan could not see; every file is '
-            + 'put back as it was:', [Plural(Length(LArr), 'diagnostic')]);
+          // developer's other changes in them too. A warning alone refuses
+          // as well: the code builds and means something else - a method
+          // that now hides an ancestor's virtual one (W1010), a property
+          // over an inherited member (W1009).
+          if LErrors > 0 then
+            LRefusal := Format('nothing is renamed: written, the rename added '
+              + '%s in the group''s own units - the new name collides with '
+              + 'one visible there, or a use the plan could not see; every '
+              + 'file is put back as it was:', [Plural(Length(LArr),
+              'diagnostic')])
+          else
+            LRefusal := Format('nothing is renamed: written, the rename added '
+              + '%s in the group''s own units - the code would build and mean '
+              + 'something else (the new name hides, or is hidden by, one '
+              + 'visible there); every file is put back as it was:',
+              [Plural(Length(LArr), 'warning')]);
           for var LI := 0 to Min(High(LArr), 19) do
             LRefusal := LRefusal + sLineBreak + Format('  %s:%d:%d: %s', [
               AWs.RelPath(LArr[LI].FilePath), LArr[LI].Line, LArr[LI].Col,
@@ -8238,6 +8288,19 @@ begin
             TFile.WriteAllBytes(LO.Path, LO.Bytes);
           AWs.EnsureFresh(LCheck);
         end;
+        if (LAdded.Count = 0) and (LHints.Count > 0) then
+        begin
+          LArr := LHints.ToArray;
+          TArray.Sort<THit>(LArr, LByPlace);
+          LSb.AppendLine(Format('the rename added %s:', [Plural(Length(LArr),
+            'hint')]));
+          for var LI := 0 to Min(High(LArr), 9) do
+            LSb.AppendLine(Format('  %s:%d:%d: %s', [AWs.RelPath(
+              LArr[LI].FilePath), LArr[LI].Line, LArr[LI].Col,
+              LArr[LI].Snippet]));
+          if Length(LArr) > 10 then
+            LSb.AppendLine(Format('  ... %d more', [Length(LArr) - 10]));
+        end;
       except
         on E: Exception do
           LSb.AppendLine(Format('(not checked after writing: %s - run '
@@ -8248,6 +8311,7 @@ begin
     Result := LSb.ToString.TrimRight;
   finally
     LSb.Free;
+    LHints.Free;
     LAdded.Free;
     LAfter.Free;
     LBefore.Free;
@@ -11755,6 +11819,12 @@ begin
       raise EToolError.CreateFmt('%s (%s) has no type the analysis knows',
         [LT.Name, LT.Head]);
     end;
+    // An array type written in place is a type of its own since PasTree
+    // 0.229.0, with no name and no members: the same answer.
+    LText := LA.Proj.XTypeText(LStart);
+    if StartsText('array[', LText) or StartsText('array of ', LText) then
+      Exit(Format('%s (%s) is `%s` - a type written in place, with no '
+        + 'members', [LT.Name, LT.Head, LText]));
   end
   else
     raise EToolError.CreateFmt('%s is a %s - `members` takes a type, or a '
@@ -13951,12 +14021,42 @@ var
   LSb: TStringBuilder;
   LFiles: TDictionary<string, Boolean>;
   LEnclosing: TEnclosing;
+  LShow, LRowKey, LCounts, LLeft: string;
+  LBase, LUsed: TDictionary<string, Integer>;
+  LHave, LTook: Integer;
+  LIsNew, LFlow, LRaised: Boolean;
+  LListed, LOld: array[0..2] of Integer;   // errors, warnings, hints
+
+  // "2 warnings and 1 hint", "" for none.
+  function WarnsAndHints(AWarnings, AHints: Integer): string;
+  begin
+    Result := '';
+    if AWarnings > 0 then
+      Result := Plural(AWarnings, 'warning');
+    if AHints > 0 then
+      Result := Result + IfThen(Result <> '', ' and ', '') + Plural(AHints,
+        'hint');
+  end;
+
 begin
   LFile := '';
   if ArgStr(AArgs, 'file') <> '' then
     LFile := ArgFile(AWs, AArgs);
   LLibrary := ArgBool(AArgs, 'library', False);
   LLimit := EnsureRange(ArgInt(AArgs, 'limit', 60), 1, 5000);
+  // The errors always; of the hints and warnings those the session's edits
+  // made (`new`, the default), every one (`all`) or none (`errors`).
+  LShow := LowerCase(ArgStr(AArgs, 'show'));
+  if LShow = '' then
+    LShow := 'new';
+  if IndexStr(LShow, ['new', 'all', 'errors']) < 0 then
+    raise EToolError.CreateFmt('`show` is new (the default), all or errors, '
+      + 'not `%s`', [ArgStr(AArgs, 'show')]);
+  FillChar(LListed, SizeOf(LListed), 0);
+  FillChar(LOld, SizeOf(LOld), 0);
+  LFlow := False;
+  LRaised := False;
+  LUsed := TDictionary<string, Integer>.Create;
   LRows := TList<THit>.Create;
   LSeen := TDictionary<string, Boolean>.Create;
   LFiles := TDictionary<string, Boolean>.Create;
@@ -13984,6 +14084,11 @@ begin
         if (LOwner >= 0) and (LOwner <> LA.Index) then
           Continue;
         LM := LA.Proj.Model(LMid);
+        // What the unit's hints and warnings are compared with: those it
+        // had when this analysis first read it. A library unit has none
+        // recorded and none of its rows is the session's.
+        LBase := AWs.WarnBase(LA.Index, LA.Proj.ModelFile(LMid));
+        LUsed.Clear;
         for var LD in LM.Diags do
         begin
           if LD.Msg = '' then
@@ -13993,12 +14098,50 @@ begin
             LDiagFile := LM.Tree.Source.FileNames[LD.FileId]
           else
             LDiagFile := LA.Proj.ModelFile(LMid);
+          // With the message: three deprecated routines called in one
+          // statement are three W1000 at one place (dcc reads them at the
+          // routine's end).
           LKey := LowerCase(LDiagFile) + ':' + IntToStr(LD.Line) + ':' +
-            IntToStr(LD.Col) + ':' + LD.Code;
+            IntToStr(LD.Col) + ':' + LD.Code + ':' + LD.Msg;
           if LSeen.ContainsKey(LKey) then
             Continue;
           LSeen.Add(LKey, True);
           LH := Default(THit);
+          LH.Tag := DiagKindTag(LD);
+          if LH.Tag <> 'E' then
+          begin
+            // As many rows of a key as the unit had are old, the rest new.
+            LIsNew := LBase <> nil;
+            if LIsNew then
+            begin
+              LRowKey := WarnRowKey(LM, LD, LA.Proj.ModelFile(LMid));
+              if not LBase.TryGetValue(LRowKey, LHave) then
+                LHave := 0;
+              if not LUsed.TryGetValue(LRowKey, LTook) then
+                LTook := 0;
+              if LTook < LHave then
+              begin
+                LUsed.AddOrSetValue(LRowKey, LTook + 1);
+                LIsNew := False;
+              end;
+            end;
+            if (LShow = 'errors') or ((LShow = 'new') and not LIsNew) then
+            begin
+              Inc(LOld[KindRank(LH.Tag)]);
+              Continue;
+            end;
+            if LIsNew then
+              LH.Tag := LH.Tag + '+';
+          end;
+          // The rows of dcc's flow analysis and its unused variables: what
+          // the index judges past the compiler (the note below).
+          if (Length(LD.Code) = 5) and (IndexStr(Copy(LD.Code, 2, 4), ['1035',
+             '1036', '1037', '2077', '2164']) >= 0) then
+          begin
+            LFlow := True;
+            LRaised := LRaised or (LH.Tag = 'E');
+          end;
+          Inc(LListed[KindRank(LH.Tag)]);
           LH.FilePath := LDiagFile;
           LH.Line := LD.Line;
           LH.Col := LD.Col;
@@ -14008,10 +14151,13 @@ begin
         end;
       end;
     LArr := LRows.ToArray;
+    // Errors first: a `limit` cuts the hints, not what stops the build.
     TArray.Sort<THit>(LArr, TComparer<THit>.Construct(
       function(const L, R: THit): Integer
       begin
-        Result := CompareText(L.FilePath, R.FilePath);
+        Result := KindRank(L.Tag) - KindRank(R.Tag);
+        if Result = 0 then
+          Result := CompareText(L.FilePath, R.FilePath);
         if Result = 0 then
           Result := L.Line - R.Line;
         if Result = 0 then
@@ -14020,9 +14166,45 @@ begin
     if Length(LArr) = 0 then
       LSb.AppendLine('no diagnostics' + IfThen(LFile <> '', ' in ' +
         AWs.RelPath(LFile), ' in the project units'))
-    else
+    else if LListed[1] + LListed[2] = 0 then
       LSb.AppendLine(Format('%d diagnostics in %d files', [Length(LArr),
-        LFiles.Count]));
+        LFiles.Count]))
+    else
+    begin
+      LCounts := '';
+      if LListed[0] > 0 then
+        LCounts := Plural(LListed[0], 'error');
+      if LListed[1] > 0 then
+        LCounts := LCounts + IfThen(LCounts <> '', ', ', '') +
+          IfThen(LShow = 'new', Plural(LListed[1], 'new warning'),
+          Plural(LListed[1], 'warning'));
+      if LListed[2] > 0 then
+        LCounts := LCounts + IfThen(LCounts <> '', ', ', '') +
+          IfThen(LShow = 'new', Plural(LListed[2], 'new hint'),
+          Plural(LListed[2], 'hint'));
+      LSb.AppendLine(Format('%d diagnostics in %d files: %s', [Length(LArr),
+        LFiles.Count, LCounts]));
+    end;
+    // What is not listed, counted: the answer to "is the unit clean" is not
+    // "no diagnostics" while it has forty old warnings.
+    LLeft := WarnsAndHints(LOld[1], LOld[2]);
+    if not AWs.WarningsOn and (LShow = 'all') then
+      LSb.AppendLine('(no hints and warnings: the server runs with '
+        + '`--no-warnings`)')
+    else if (LLeft <> '') and (LShow = 'errors') then
+      LSb.AppendLine(Format('(%s not listed - `show: all`)', [LLeft]))
+    else if LLeft <> '' then
+      LSb.AppendLine(Format('(%s not listed: there when the index first read '
+        + 'the %s, not made by an edit since - `show: all`)', [LLeft,
+        IfThen(LFile <> '', 'unit', 'units')]));
+    // The index reads dcc's rules, and past two of dcc's own cut-offs: a
+    // row a build does not print reads as a false one otherwise.
+    if LFlow then
+      LSb.AppendLine(Format('(the index judges every variable of a routine - '
+        + 'dcc its 31 heaviest - and code below a unit''s first error, where '
+        + 'dcc says none: `compile` may print fewer of these%s)', [IfThen(
+        LRaised, '; E1035 - E1037 are warnings the project''s settings raise '
+        + 'to errors', '')]));
     // Light mode, the whole library asked for: its units read
     // interface-only report what their interfaces hold - no query makes
     // every library unit full short of `--no-light` (a file asked about
@@ -14076,9 +14258,10 @@ begin
       // No source line is shown, so a row on a routine's header names that
       // routine too.
       LWhere := LEnclosing.NameAt(LRow.FilePath, LRow.Line, LRow.Col, False);
-      LSb.AppendLine(Format('%s:%d:%d: %s%s', [AWs.RelPath(LRow.FilePath),
+      LSb.AppendLine(Format('%s:%d:%d: %s%s%s', [AWs.RelPath(LRow.FilePath),
         LRow.Line, LRow.Col, LRow.Snippet,
-        IfThen(LWhere <> '', ' (in ' + LWhere + ')', '')]));
+        IfThen(LWhere <> '', ' (in ' + LWhere + ')', ''),
+        IfThen((LShow = 'all') and LRow.Tag.EndsWith('+'), '  [new]', '')]));
       Inc(LShown);
     end;
     if Length(LArr) > LShown then
@@ -14086,6 +14269,7 @@ begin
         'raise `limit`, or pass `file`'));
     Result := LSb.ToString.TrimRight;
   finally
+    LUsed.Free;
     LEnclosing.Free;
     LSb.Free;
     LFiles.Free;
@@ -21691,6 +21875,10 @@ begin
         LM := LA.Proj.Model(LMid);
         for var LD in LM.Diags do
         begin
+          // Errors: a hint quoting the name (a deprecated symbol's W1000)
+          // is no call left behind.
+          if LD.Severity <> svError then
+            Continue;
           LMsg := LowerCase(LD.Msg);
           for var LKey in LKeys do
             if Pos('''' + LKey + '''', LMsg) > 0 then
@@ -24055,14 +24243,25 @@ const
     + '"limit":{"type":"integer","description":"Max rows (default 300; '
     + '0: the counts and notes alone, no rows)"}}}},' +
 
-    '{"name":"diagnostics","description":"Semantic errors PasTree finds - '
-    + 'undeclared identifiers, unknown members, wrong argument counts, '
-    + 'missing units - for one file or every unit of the group, each row '
-    + 'naming the routine it is in. Reflects the files on disk now, so it is '
-    + 'a quick check after editing (a subset of what the compiler reports, '
-    + 'not a build).",'
+    '{"name":"diagnostics","description":"What the index finds wrong, with '
+    + 'no build - for one file or every unit of the group, each row naming '
+    + 'the routine it is in. The errors: undeclared identifiers, unknown '
+    + 'members, wrong argument counts, missing units. And dcc''s hints and '
+    + 'warnings under the project''s own settings (62 of its numbers: a '
+    + 'variable that might not be initialized, a function result left '
+    + 'undefined, a value never used, an unused variable, a deprecated '
+    + 'symbol, a string or integer conversion, a method hiding an '
+    + 'ancestor''s) - by default only those an edit made since the index '
+    + 'first read the unit, the older ones counted; one the project raises '
+    + 'to an error is an error. Reflects the files on disk now, so it is the '
+    + 'quick check after editing (a subset of what the compiler reports, '
+    + 'not a build: `compile` before saying a change is done).",'
     + '"inputSchema":{"type":"object","properties":{'
     + '"file":{"type":"string","description":"Only this file"},'
+    + '"show":{"type":"string","enum":["new","all","errors"],"description":'
+    + '"Which hints and warnings beside the errors: new (default) - those '
+    + 'made since the index first read the unit; all - every one, the new '
+    + 'ones tagged; errors - none"},'
     + '"library":{"type":"boolean","description":"Include library units '
     + '(default false)"},'
     + '"limit":{"type":"integer","description":"Max rows (default 60)"}}}},' +

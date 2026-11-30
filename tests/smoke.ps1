@@ -628,7 +628,14 @@ Check 'outline limit members' (Block $b 'outline {"file":"Shared/uShapes.pas", "
 Check 'outline no declarations' (Block $b 'outline {"file":"AppA/AppA.dpr"}') @("AppA\AppA.dpr (12 lines)`n1 program AppA`n5   uses`n9 begin") @('more rows', 'left out')
 Check 'outline signature' (Block $b 'outline {"file":"AppB\\uBoxes')@("71    function Configure(const AFirstName: string; ASecondValue: Integer; const AThirdName: string = 'third'; AFourthFlag: Boolean = False): Boolean`n", '85  procedure TWideBox.Many(const AAlphaName, ABetaName, AGammaName: string; ADeltaCount, AEpsilonCount, AZetaCount: Integer; const AEtaText, AThetaText, AIotaText: string)') @('...')
 Check 'unit_deps' (Block $b 'unit_deps') @('uShapes is used by 3 units', 'AppB\uAppB.pas:8')
-Check 'diagnostics' (Block $b 'diagnostics') @('no diagnostics')
+# The hints and warnings the units had when the index read them are counted,
+# not listed (uMembers' W1055); `show: all` lists them, `errors` none. A unit
+# with none: the empty case. A `show` that is none of the three is refused.
+Check 'diagnostics' (Block $b 'diagnostics {}') @("no diagnostics in the project units`n(1 warning not listed: there when the index first read the units, not made by an edit since - ``show: all``)") @('W1055')
+Check 'diagnostics show all' (Block $b 'diagnostics {"show":"all"}') @("1 diagnostics in 1 files: 1 warning`nAppA\uMembers.pas:37:3: W1055 PUBLISHED caused RTTI (`$M+) to be added to type 'TDerived' (in TDerived)") @('[new]', 'the index judges')
+Check 'diagnostics show errors' (Block $b 'diagnostics {"show":"errors"}') @("no diagnostics in the project units`n(1 warning not listed - ``show: all``)")
+Check 'diagnostics show all none' (Block $b 'diagnostics {"file":"Shared/uShapes.pas","show":"all"}') @('no diagnostics in Shared\uShapes.pas') @('not listed')
+Check 'diagnostics show refused' (Block $b 'diagnostics {"show":"warnings"}') @('`show` of `diagnostics` is new, all or errors (not `warnings`)')
 Check 'ambiguous' (Block $b 'references {"symbol":"Area"}') @('is ambiguous - 5 declarations', 'IShape.Area', 'TBigCircle.Area')
 Check 'unknown' (Block $b 'definition {"symbol":"NoSuchThing"}') @('no declaration named `NoSuchThing`', 'a local or a parameter is addressed by `file` + `line` + `name`')
 # rename (plan: true): a class (its name in the implementation headers), a component
@@ -641,7 +648,7 @@ Check 'rename handler' (Block $b 'rename {"symbol":"TfrmMain.btnSaveClick"') @('
 # (PasTree 0.87.0), and so is a member's .dproj entry (uMembers): left, each
 # names a file the rename removed - F2613, and an index of a missing unit.
 Check 'rename unit' (Block $b 'rename {"symbol":"uShapes"') @('to uShapesNew - 5 edits in 4 files', "AppB\AppB.dpr`n  8:3, 25 (uShapes.pas -> uShapesNew.pas)  uShapesNew in '..\Shared\uShapesNew.pas',", '  1:6  [declaration]  unit uShapesNew;', '(the unit''s file must be called uShapesNew.pas for it to compile')
-Check 'rename unit dproj' (Block $b 'rename {"symbol":"uMembers"') @('to uMembership - 4 edits in 3 files', "AppA\AppA.dpr`n  7:3, 16 (uMembers.pas -> uMembership.pas)  uMembership in 'uMembership.pas';", "AppA\AppA.dproj`n  15:32 (uMembers.pas -> uMembership.pas)  <DCCReference Include=`"uMembership.pas`"/>")
+Check 'rename unit dproj' (Block $b 'rename {"symbol":"uMembers"') @('to uMembership - 4 edits in 3 files', "AppA\AppA.dpr`n  7:3, 16 (uMembers.pas -> uMembership.pas)  uMembership in 'uMembership.pas';", "AppA\AppA.dproj`n  17:32 (uMembers.pas -> uMembership.pas)  <DCCReference Include=`"uMembership.pas`"/>")
 Check 'rename overloads refused' (Block $b 'rename {"symbol":"TQuiet.Hush"') @('`TQuiet.Hush` names 2 overloads of one routine - pass `file` + `line` + `name`')
 Check 'rename one overload' (Block $b 'rename {"file":"AppA/uMembers.pas"') @('to Quieten - ', '[declaration]  procedure Quieten(const S: string); overload;') @('procedure Quieten(A: Integer)')
 Check 'rename nothing uses it' (Block $b 'rename {"symbol":"TfrmMain.NeverBound"') @('to Unbound - 2 edits in 1 files', '  23:15  [declaration]  procedure Unbound(Sender: TObject);')
@@ -1400,6 +1407,7 @@ try {
     [IO.File]::WriteAllText($rnCalls, (@(
         'rename {"symbol":"TfrmMain.btnSave","new_name":"btnOK"}',
         'rename {"symbol":"TCircle","new_name":"TSquare"}',
+        'rename {"symbol":"TCircle.Radius","new_name":"Describe"}',
         'rename {"symbol":"TCircle.*R*","from":"Radius","to":"Size"}',
         'diagnostics {"file":"Shared/uShapes.pas"}',
         'rename {"symbol":"uShapes","new_name":"uShapesNew"}',
@@ -1424,10 +1432,14 @@ Check 'rename written' $rnParts[1] @('renamed TfrmMain.btnSave (field) declared 
 Check 'rename written dfm' $rnDfm @("object btnOK: TButton`r`n", "OnClick = btnOKClick`r`n") @('btnSave')
 Check 'rename written pas' $rnPas @("    btnOK: TButton;`r`n", "procedure TfrmMain.btnOKClick(Sender: TObject);`r`n") @('btnSave')
 Check 'rename collision put back' $rnParts[2] @('nothing is renamed: written, the rename added 3 diagnostics', "every file is put back as it was:`n  Shared\uShapes.pas:30:18: E2004 Identifier redeclared: 'TSquare'")
-Check 'rename pattern written' $rnParts[3] @('renamed 2 declarations - 8 edits in 2 files, written', 'checked after writing: no diagnostic added')
-Check 'rename written read again' $rnParts[4] @('no diagnostics in Shared\uShapes.pas')
-Check 'rename unit written' $rnParts[5] @('renamed uShapes (unit) declared at Shared\uShapes.pas:1 to uShapesNew - 5 edits in 4 files, written:', '(file renamed: Shared\uShapes.pas -> Shared\uShapesNew.pas)', 'the next call reloads the group')
-Check 'rename unit read again' $rnParts[6] @('Shared\uShapesNew.pas:1  uShapesNew (unit)')
+# A rename that adds no error and changes what the code means: the property
+# now hides the ancestor's method (W1009) - refused and put back, as a
+# collision is.
+Check 'rename warning put back' $rnParts[3] @('nothing is renamed: written, the rename added 1 warning in the group''s own units - the code would build and mean something else', "every file is put back as it was:`n  Shared\uShapes.pas:27:22: W1009 Redeclaration of 'Describe' hides a member in the base class") @('collides')
+Check 'rename pattern written' $rnParts[4] @('renamed 2 declarations - 8 edits in 2 files, written', 'checked after writing: no diagnostic added')
+Check 'rename written read again' $rnParts[5] @('no diagnostics in Shared\uShapes.pas')
+Check 'rename unit written' $rnParts[6] @('renamed uShapes (unit) declared at Shared\uShapes.pas:1 to uShapesNew - 5 edits in 4 files, written:', '(file renamed: Shared\uShapes.pas -> Shared\uShapesNew.pas)', 'the next call reloads the group')
+Check 'rename unit read again' $rnParts[7] @('Shared\uShapesNew.pas:1  uShapesNew (unit)')
 Check 'rename unit text' $rnShapesText @("unit uShapesNew;`r`n", "property Size: Double read FSize write FSize;`r`n", "TCircle = class(TShape)`r`n")
 if (-not $rnMoved) { Write-Host 'FAIL [rename unit written] the file was not renamed'; $script:failures++ }
 
@@ -1702,6 +1714,21 @@ try {
     [IO.File]::WriteAllText($unit, $text, $utf8)
     $r = Rpc 8 'tools/call' '{"name":"compile","arguments":{}}'
     Check 'compile new hint' (ToolText $r) @('compile AppA (Win32 Debug): built in', 'warnings - none new (1 from units first compiled here, not compared, not listed)', "hints - 1 new:`nAppA\uAppA.pas`n  18  H2164 Variable 'LUnused' is declared but never used in 'RunA' (in RunA)`n        LUnused: Integer;") @('first build here')
+    # The same hint from the index, with no build: new since the unit was
+    # first read, so listed - uMembers' old warning counted. `show: all`
+    # lists both and tags the new one.
+    $r = Rpc 80 'tools/call' '{"name":"diagnostics","arguments":{}}'
+    Check 'diagnostics new hint' (ToolText $r) @('1 diagnostics in 1 files: 1 new hint', '(1 warning not listed: there when the index first read the units, not made by an edit since - `show: all`)', '(the index judges every variable of a routine - dcc its 31 heaviest - and code below a unit''s first error, where dcc says none: `compile` may print fewer of these)', "AppA\uAppA.pas:18:3: H2164 Variable 'LUnused' is declared but never used in 'RunA' (in RunA)") @('W1055', 'raise to errors')
+    $r = Rpc 81 'tools/call' '{"name":"diagnostics","arguments":{"show":"all"}}'
+    Check 'diagnostics all after edit' (ToolText $r) @('2 diagnostics in 2 files: 1 warning, 1 hint', "W1055 PUBLISHED caused RTTI (`$M+) to be added to type 'TDerived' (in TDerived)`n", "is declared but never used in 'RunA' (in RunA)  [new]")
+    # A warning the .dproj raises to an error (DCC_NO_RETVAL=error) is an
+    # error of the index too, among the errors, and said to be a raised one.
+    $text2 = [IO.File]::ReadAllText($unit)
+    [IO.File]::WriteAllText($unit, $text2.Replace("procedure RunA;`r`nvar", "function NoResult(AValue: Integer): Integer;`r`nbegin`r`n  if AValue > 0 then`r`n    Result := 1;`r`nend;`r`n`r`nprocedure RunA;`r`nvar"), $utf8)
+    $r = Rpc 82 'tools/call' '{"name":"diagnostics","arguments":{"file":"AppA/uAppA.pas","show":"errors"}}'
+    Check 'diagnostics raised warning' (ToolText $r) @('1 diagnostics in 1 files', "E1035 Return value of function 'NoResult' might be undefined (in NoResult)", 'E1035 - E1037 are warnings the project''s settings raise to errors', '(1 hint not listed - `show: all`)')
+    [IO.File]::WriteAllText($unit, $text2, $utf8)
+    $null = Rpc 83 'tools/call' '{"name":"find","arguments":{"query":"TCircle"}}'
     # A call sent while a build runs is answered before the build is: the
     # build has a thread of its own.
     Send 9 'tools/call' '{"name":"compile","arguments":{"member":"AppA","rebuild":true}}'

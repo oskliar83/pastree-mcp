@@ -203,7 +203,7 @@ Common rules:
 | `compile` | none: MSBuild (a `.dproj`) or dcc (a bare `.dpr`/`.dpk`) as a process of its own; `impact`'s member closures for which members; the tree for the routine of a row | The members a change reaches, built by the real compiler: those named (`member`), those compiling `file`, else those the files changed this session reach (what the freshness check of section 5 found). MSBuild over the member's `.dproj` with its platform and configuration, target `Make` - `Build` also runs AutoIncBuildNumber, which rewrites the `.dproj` of a project that increments its build number; a bare `.dpr`/`.dpk`, dcc directly with the member's paths and the registry search path. Every output - exe, dcu, bpl, dcp, hpp, obj, resources, type library - goes to the member's build directory (`--build-dir`, default `%TEMP%\pastree-mcp\<group>-<hash>\<member>-<platform>-<config>`), and pre- and post-build events are not run: the answer names them. The first build seeds the dcu directory with the developer's own `.dcu` files, from where MSBuild evaluates `DCC_DcuOutput` to (a probe: a target that does nothing, at diagnostic verbosity), so dcc recompiles what changed since, as the IDE's Compile would. The environment is rsvars.bat's plus the IDE's own variables, which the library path names. The answer: per member, built or FAILED, the time, dcc's line count and the exe; the errors, own files first, each under its file with the routine it sits in and the source line below; an F2063 (could not compile used unit) folded under the unit whose errors caused it; build errors that are not the code's (MSBuild's own, a resource or type library tool); the search path directories that do not exist when a unit was not found; then the warnings and hints of the group's own files that are new since the member's previous compile, the rest counted. New is per unit, since `Make` reports a unit's warnings only when it recompiles it: a unit recompiled has its stored warnings replaced, one not recompiled keeps them, and a unit never compiled here before counts as new only in a file changed this session. `show: warnings` lists every warning of the group's files, `all` every hint too; library units are counted only. dcc cuts a message's `file(line)` at 128 characters, and MSBuild then does not see it as an error at all: the file is found by the prefix, the line by the name the message quotes when exactly one line writes it. A form file dcc does not link has no `file(line)` either: E2161 `Error opening file "<path>"` of a text form that does not convert is put on the `.dfm`, at the line PasTree's reader - TReader's grammar, which dcc's conversion follows - stops at, with its reason, and E1026 of a missing one on the `{$R *.dfm}` of the unit linking it (0.23.1; both were rows under "(no file)", a path in the text). A build that stops at dcc's own internal error - an F2084, no error of the code beside it - is run once more, a Make over the .dcu files the first one wrote: the compiler failing, not the code, and the second usually passes; the answer is the second build's, the first one's error said on the member's line (FR.4: a colleague's build failed once with F2084 in a unit the change did not touch, and passed on the second). The second build deletes the `.dcu` of each unit the error names first, a stale one being the usual cause. One that stops at it too - the same unit or another - is followed by a rebuild in the same compile, and the answer says the three (0.29.1: on the client group a constant's new value made two Makes stop at F2084 in two units of a large implementation `uses` cycle, each a little further on - what looked like a Make not converging in a recompile trial was this chain, its script counting `error E` only; every Make that ended without an error there left nothing for the next one to compile, and a breaking change failed in the first Make to reach its user. 0.29.0 answered "FAILED, `rebuild: true`" after the second Make, and a rebuild or a third Make passed; 0.24.4 to 0.29.0 rebuilt on the next compile only, after a note; 0.23.0 did not build a second time: on the client group's COM server the F2084 came back on every compile, and the Make retry was a whole build more each time - and then the agent called `rebuild: true` on the answer's hint, which passed, a round trip later). A rebuild that stops at it too leaves a note in the build directory, and the next compile stopping at the same error (the code and the files it names - not the text, an access violation's address changes) builds once and says the compiler fails on this code, worked around in the unit it names. A build that passes clears the note, `rebuild: true` always retries. A failure at the internal error says so on the status line itself ("FAILED in 9.1 s, 1 error - dcc's internal error, not the code: `rebuild: true`"), not only on the line below, which an agent read past. The exe is named with a note that it is built to check the compile - not beside the DLLs and files the project's own output has, so run it only if it is a console test runner (an agent ran a COM server built there, and a system dialog came up). `code` is the one exception, with `run` (9.4). Progress notifications while it runs, when the call carries a token; the other calls are answered while it builds, and a cancelled call kills the build (section 7). `limit` (60) caps the rows. |
 | `related` | `TypeAt`+`FindDescendants`, `MethodAt`+`FindOverrides`, `InterfaceMethodAt`+`FindImplementations` / `InterfaceAt`+`FindInterfaceImplementors`, `AssignableAt`+`FindAssignments`, `ClassAt`+`FindCreations`/`FindDestructions` | The `...At` test runs at the declaration site - it normalizes (method to its declaration, alias to its type) and refuses what the relation cannot mean, which becomes an error naming what was needed. Rows are grouped by file like every answer; a descendant names its parent (`<- TParent`) below the first level, and a tagged row whose source line repeats the previous row's (an override chain is one signature) shows only its tag. An indented tree was tried first: it repeats a path per row and cost as much as grep on a 250-class hierarchy. |
 | `outline` | `PasModuleOutline` | Sections, uses, includes, types with members, routines with signatures, each with its line. `owner` and `section` filter; `members: false` keeps only types and bodies. A routine's or property's parameter list and result are rebuilt from the tree, whole: PasTree's `Detail` is an editor's hint cut at 80 characters, and a cut mid-name followed by the result type - `AInterfa...: TPasTree` - reads as one more parameter. The same text and the same 160-character cut at a parameter boundary as a declaration row; on the client group a 22,000-line form's outline grew 1.2%. `limit` (300 rows) bounds it: over it, the types' members are left out first and the answer says how many (`owner` gives one type's back), then the rows are cut and counted - the client group's largest shared unit was 11,202 rows, about 141k tokens, in one answer, and 400 rows of it without members still 7k. |
-| `diagnostics` | model `Diags` | Own units by default. Each unit reports from ONE analysis - its owner (section 4) - so a unit analyzed under two configurations does not report twice. Over the limit, a per-file count comes first. |
+| `diagnostics` | model `Diags`, `TSemaDiag.Severity`; the hints and warnings base (`TMcpWorkspace.WarnBase`) | Own units by default. Each unit reports from ONE analysis - its owner (section 4) - so a unit analyzed under two configurations does not report twice. Over the limit, a per-file count comes first. Errors first, then dcc's warnings and hints as PasTree reports them under the project's settings (0.68.0; 9.7 item 3): of those, by default only the rows made since the analysis first read the unit - told by code and source line, as `compile` tells a build's new warnings - the rest counted; `show: all` lists every one and tags the new, `errors` none. A warning the settings raise to an error is an error. A note says what the index judges past dcc - every variable of a routine, code below a unit's first error - when such a row is listed. |
 | `unit_deps` | `UsesList`, `NodeSite`, `FindUnitReferences`; with `root`, `TPasWorkspace.ImportGraph` (`TPasImportGraph`, `TPasImportPaths`, `EdgeSite`) | Uses resolved to files, implementation-section ones marked; used-by merged across analyses. **`root`** (0.64.0): through which units that program takes the unit in - "why is X linked into this exe", which used-by answered one step at a time. Every path is too many to list, so the answer is what an agent acts on: one shortest chain, each entry with file:line; the entries every path takes, starred (removing one alone drops the unit from the program); the units every path goes through; the entries into each unit on the paths, the tree grown back from the unit a unit per row (`limit`, 10: on the client group 30 rows cost 1.4-3.3k tokens, mostly library paths, while the chain and the stars carry the answer), left out when the chain is the only path; and the other programs taking the unit in, from every analysis holding it. The graph is taken once the analysis' closure is loaded (a light analysis loads the units nobody loaded first), so it is the full analysis' graph. A program sharing an analysis built with another member's defines (the `shared` policy) is said, with the defines that differ: its own may take other `{$IFDEF}` branches of `uses` - on the client group COMServer, analyzed with the main program's, showed no entry every path takes to cxGrid where its own defines give two and four units every path goes through. Without `direction` the paths come alone. |
 | `defines` | the preprocessor's `DefineRefs`, `Skipped` regions and `IncludeRefs`, the raw token stream, `BaseDefineNames`, `FindDefineReferences` | Conditional compilation as the analyzed configuration compiles it. **`file` + `line`**: whether the line is compiled; each `{$IF}`/`{$IFDEF}`/`{$IFNDEF}`/`{$IFOPT}` block around it, outermost first (through the `$I` an include file was read through), with the branch the line is in (`its {$ELSE} at 20`), taken, not taken or not reached, and why - for each name the block tests, the unit `$DEFINE` or `$UNDEF` in effect at the directive (file:line), the project's defines, the platform's predefined set, or nothing, and then a project of another analysis defining it and the `$DEFINE` of it that does not reach there; for an `{$IFOPT X+}`, the switch's value at the directive and what set it (`OptionsAt`: a live directive at file:line - after a `$POPOPT`, the one that set the restored value - the project's switches, dcc's default), and a member sharing the analysis whose own switches start it otherwise; then the symbols in effect at the line (the units' own by the file of their `$DEFINE`, the project's, the platform's, those a `$UNDEF` cancelled) and the compiler options in effect there in switch form: those the project set, then those a directive set, by the file of the directive with its line as the `$DEFINE`s are (`options set by the project: L- Y-; in common.inc: O- 7, R+ 16 - the rest at dcc's default`; one include of the client group sets 13, and every option listed beside them doubled the answer), or every option (`A8 B- C+ ... SCOPEDENUMS OFF RTTI INHERIT VARPROPSETTER OFF`) when nothing set any. In an include file the options are those at its `$I`, where PasTree counts every switch of the include. A branch is taken by what the preprocessor did, never re-evaluated: the first token in it outside a nested block is in a skipped region or not, or, for a branch of directives only, a name in one of them was live. **`file` alone**: its lines not compiled, the outermost branch of each nest by line range, with the same why. **`name`**: per analysis whether the project or the platform defines it, the `$DEFINE`/`$UNDEF` lines in the code, and every directive of the group's files naming it - a test with whether its branch is compiled, a `$DEFINE` with whether it is live - a library's counted; `file` narrows the rows. A shared analysis is built with its first member's defines: where a member of it that compiles the unit has other defines for a name a block tests, it is said (`AppB does not define FIXTURE_A, the analysis takes AppA's defines - built as AppB, it is not defined here`). Each analysis reading the file answers; analyses that agree are one answer, the symbols in effect said apart. A `symbol` no declaration matches that is a conditional symbol says to ask `defines`. `limit` (100) caps the directives of `name` and the branches of `file` alone. |
 | `lint` | each model's `UsesList`, `ExtRefMap` and `RefMap` (what a name binds to, and whether before `implementation`), the interface scope's names (`EnumScopeDeep`), the `uses` graph from each program of an analysis, the `Skipped` regions, the unit's form file (`PasDfmLoad`) | Rules `unused-uses` and `uses-to-implementation` (9.7) over the own units, `rules`, `file` and `in` narrowing; an entry is judged over every analysis holding the unit, and one that uses a name of it keeps it. A name counts for the unit listing it when dcc needs that unit in scope to bind it: a unit-level declaration of its interface, an enum value, a member of a helper it declares. A member reached through a value or a type does not - `List.Add` needs no `uses` of Classes; the type written does. Counted too: the qualifier of `Unit.Name`; the unit's form file naming a class or a module the unit declares (`PopupMenu = dmData.pmMain`: the designer keeps that unit listed); a name bound to a unit not listed - PasTree binds an alias of the same name through to what it names (`TModalResult` of Vcl.Controls to System.UITypes) - credited to each listed unit declaring the name; and a name of the interface bound to a unit of the implementation `uses`, which dcc does not search there and PasTree 0.91.1 does, credited to the interface units declaring it. PasTree's own rule (`PasTree.Sema.Lint.FindUnusedUses`, 0.93.4) is asked too, for the units `file`/`in` select, and an entry it finds used in an analysis is used and offered for neither rule: a unit an inline routine called here needs to be expanded (without it dcc does not inline, H2443 - System.UITypes for MessageDlg), and the unit of a class a form file streams, of each ancestor of it, and of a component an inherited form holds - the designer puts those back into `uses` on save. Said at the end of a row, as `but ...`: the units with initialization, finalization or a `{$R}` resource that removing the entry leaves out of a program, no other path of it reaching them; the same for the entry removed together with every other unused-uses row that has no `but` - an agent acts on the rows at once, and each may be safe alone while all are not (so the rows of every own unit are weighed, whatever `file` and `in` show; the walk is PasTree's `WeighRemovedTogether` since 0.57.0, over this lint's graph of each analysis - pastree-lsp's Remove All weighs its rows by the same code); a branch not compiled here naming the unit or a name of it; a name bound to nothing that the unit declares; a routine of another unit called here that the unit declares too - dcc picks among the same-named routines of every unit in scope, and the index's pick may not be its (on the client group `Trim(ShortString)` took AnsiStrings' Trim, not the SysUtils one the index bound, and removing AnsiStrings added two W1057); for a move, the implementation bindings the unit would take over, searched first once listed last. Said on a move row, not as a `but`: the `{$IF}` blocks the entry is written in (`it is inside {$IFDEF X} at line 27 - move it with its condition`) - moved bare, it is compiled where it was not. A program whose project's defines differ from its shared analysis' (section 4) is weighed in two graphs, each whole: the analysis' `uses` edges, and the same without the entries of own units written in a block that names a define the two disagree on - the ones it may not have. Checked against dcc on the client group (9.7). `apply: true` (0.57.0) writes the unused-uses rows with no `but` out of their files: PasTree's `UsesEdit` - the rewrite pastree-lsp's Remove makes, moved into PasTree for both - one edit per clause, the layout kept (a removed entry takes its separator and its own line, an emptied clause its line), a compiler directive never dropped (an entry takes a comma of its own next to it, refused where none can go without one), from the tree of an analysis whose text is the file's on disk, written in its encoding and line breaks as `format` writes. With unused-symbol in `rules` (0.63.0, PasTree 0.209.0) `apply` then removes the unused-symbol rows with no `but` too: PasTree's `SymbolEdit` (`UnusedSymbolsRemoval`), the edits pastree-lsp's Remove of declarations makes - every unused-symbol row handed in (one with a `but` as a doubt, so a row going with it stays too), the ones without asked; on the files as they are after the `uses` edits, read through `DecodeBytes` (a file read leniently is not touched) and parsed with the base defines of the first analysis holding each; the deletions written as `format` writes, the refused rows listed with their reason. Rule `unreferenced-units` (0.57.0, asked by name): PasTree's `FindUnreferencedUnits` with `loHideGlobalInit` in every analysis holding the unit - a row only where each finds no program reaching it but through unused entries; its listers and doubts merged. `unused-symbol` counts the members PasTree leaves out as members of a type that is a row (0.201.0) - in this analysis unused all the same, so a member whose type another analysis uses is a row of the group. |
@@ -1474,6 +1474,113 @@ gap between the answers and the truth.
    nearly all of it PasTree's unused-uses rule, asked only of the files
    where the binding walk found an unused entry on a cycle.
 
+3. **Hints and warnings from the index** (the option, `diagnostics` and
+   `rename`'s check done, 0.68.0; `lint`'s rule and the hint directives on
+   declaration rows not started). PasTree 0.218.0 -
+   0.226.6 reports 62 of dcc 37.0's hint and warning numbers under the
+   project's settings (its `docs/hints-and-warnings.md`: hint directives,
+   declarations, string and integer conversions, unused, flow analysis,
+   statements, inline). Until 0.68.0 the server did not ask for them:
+   `ReportOptions` was not set, and the start state took the .dproj's
+   `Switches` without its `WarnSwitches`. An agent saw a warning only
+   through `compile`, at the price of a build; the index has it after one
+   unit's reanalysis. Where it is wanted, in the order to build it:
+
+   - **`diagnostics` after an edit** - the main case: W1036, W1035, W1057 /
+     W1058, W1000 (a deprecated routine called), H2164, H2077 for the unit
+     just changed. Only what is new against the state before the edit, as
+     `compile` tells new from old (the code and the source line) - the
+     client group's old rows would bury the answer. A row the project
+     raises to an error (`DCC_<ID>=error`, `{$WARN X ERROR}`) is listed as
+     an error: it is a build that fails, known today only from `compile`.
+   - **The check of `rename`** (and of `apply` in `format` and `lint`): a
+     rename may add no error and still change what the code means - W1010
+     a method now hides an ancestor's virtual one, W1009 a property hides
+     an inherited member, H2365 an override in another letter case. A new
+     warning refuses and puts the files back, as a collision does; a new
+     hint is a line of the answer.
+   - **`lint`, a rule `warnings`** - what a unit, or a `diff`, is warned
+     about, with no build: "clean up the warnings of unit X" needs
+     `compile` with `show: all` today, a build of the whole project. With
+     `diff`: what the change added. It also lists the rows past dcc's
+     limit of 31 judged variables a body, which no build prints. An
+     `unused-symbol` row that is also H2164 / H2219 can say so - the sure
+     subset.
+   - **The hint directives on a declaration** - `deprecated` (with its
+     text), `platform`, `library`, `experimental` on the rows of `find`,
+     `definition`, `members` and `source`, so that new code does not call
+     what it is told not to. PasTree reads the flags only under
+     `roWarnings`.
+
+   Not wanted: `compile` stays the oracle (67 numbers are not emitted, the
+   linker's and the packages' among them); `references`, `callers`,
+   `impact`, `change_plan` and `metrics` ask other questions; "is W1057 on
+   at this line" in `defines` waits for a session that asks.
+
+   To settle when the option goes on:
+   - The option is set before an analysis and a change of it is a
+     rebuild, so it is on always and the rows are filtered in the answer.
+     PasTree measured +13% of a light analysis and +28% of a full one;
+     measure on the client group in the server.
+   - W1011, W1074 and W1078, said unconditionally today, answer to the
+     project's settings with the option on: `diagnostics`' answers and the
+     smoke expectations move.
+   - `diagnostics` will say rows `compile` does not - those past dcc's
+     limit, and those raised to an error in code dcc builds. The answer
+     has to say so, or an agent reads them as false.
+   - The string warnings depend on the code page, the system's by
+     default: take the .dproj's `DCC_CodePage`, or two machines answer
+     differently.
+   - Nothing is reported inside a light unit, but a call that makes a
+     library unit full brings its rows: list the group's own files only,
+     as `compile` does ("in library units, not listed").
+
+   **As built (0.68.0).**
+   - Every analysis asks for hints and warnings, its start state built
+     from the creating member's `Switches` + `WarnSwitches`, its code page
+     the member's `DCC_CodePage`; under the strict policy both are part of
+     an analysis' key, under the shared one a member whose settings differ
+     from its analysis' is logged, as its defines are. `--no-warnings`
+     turns it off (errors alone, as before): the way out should the passes
+     fail on a group. `compile`'s `pastree` comparison is of errors and
+     stays without the option.
+   - New against what: the rows each own unit had when an analysis first
+     read it (`TMcpWorkspace.WarnBase`), keyed by file, code and source
+     line as `compile`'s baseline is; a unit written after the server
+     started has none old. The state before the session's first edit, not
+     before the last one - a row the session made stays listed until the
+     server restarts, which is what "what did I add" asks. A reload after
+     a project file changed keeps the base: a setting that turns a warning
+     on makes its rows new.
+   - `diagnostics`: errors first, then the new warnings and hints; the old
+     ones counted in a line; `show: all` every one with the new tagged,
+     `show: errors` none. Rows of a library unit made full are never new.
+     A note, when a flow row (W1035 - W1037, H2077, H2164) is listed, says
+     the index judges past dcc's two cut-offs, and names E1035 - E1037 as
+     raised warnings when one is.
+   - `rename`: an added warning refuses and puts the files back, as an
+     added error does (on the fixture, a property renamed to an inherited
+     method's name: W1009); an added hint is listed under the answer.
+     `format`'s and `lint`'s `apply` have no check after writing to hang
+     this on - left as it is.
+   - `impact`'s "still named at" reads errors alone now.
+   - PasTree 0.228.1 (`DiffInterface`): making a light unit full with
+     hints on counted every
+     inline routine of it as changed (its body appeared), so its consumers
+     were redone and System's promotion was refused (`implicit-unit`) -
+     `callees TObject.Free` answered "no implementation found". Found by
+     the smoke test's dispatch rows.
+   - Measured on the client group (light, three analyses): the load 6.2 -
+     6.9 s without the option, 6.6 - 6.9 s with it, the first analysis
+     (1,720 own units) 1.7 - 2.1 s against 2.3 - 2.8 s; memory the same.
+     Its projects switch most of it off: 11 rows in the group's own
+     units. Against a build of the main program (95 s): dcc's 4 warnings
+     and 2 hints of own files are all among them; one row is false, and
+     an error at that - E1035 (the project raises NO_RETVAL) on a
+     `safecall` function whose Result one path leaves unassigned, which
+     dcc builds without a word. PasTree's to fix; until then the note
+     under the rows is what tells an agent to ask `compile`.
+
 ### 9.8 Order
 
 1. Enclosing routine on rows (done, 0.3.0), `source` (done, 0.4.0),
@@ -1544,6 +1651,10 @@ gap between the answers and the truth.
    The hook is measured (8.2, 2026-11-13): a main session on today's model
    calls the index without it, and so does a subagent, so the plugin's case
    is the one-step setup, not the hook.
+14. Hints and warnings from the index (9.7 item 3): the option on with
+   the new rows in `diagnostics` and in `rename`'s check (done, 0.68.0, on
+   PasTree 0.228.1), then `lint`'s `warnings` rule, then the hint
+   directives on declaration rows (not started).
 
 `type_of`, `overview`, `implement_plan`, `scope_at` and `uses_for` go in
 when a measured session asks for them - the October audit (9.2.6) did not.

@@ -228,6 +228,10 @@ outline {"file":"Shared/uShapes.pas", "members":true, "limit":5}
 outline {"file":"AppA/AppA.dpr"}
 unit_deps {"unit":"uShapes"}
 diagnostics {}
+diagnostics {"show":"all"}
+diagnostics {"show":"errors"}
+diagnostics {"file":"Shared/uShapes.pas","show":"all"}
+diagnostics {"show":"warnings"}
 references {"symbol":"Area"}
 definition {"symbol":"NoSuchThing"}
 definition {"file":"AppB/uBoxes.pas","line":118,"name":"BoxCount"}

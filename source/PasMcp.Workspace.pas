@@ -69,6 +69,7 @@ uses
   PasTree.Platforms,
   PasTree.DProj,
   PasTree.Sema.Model,
+  PasTree.Sema.Diagnostics,
   PasTree.Sema.Project,
   PasTree.Sema.Nav,
   PasTree.Sema.Workspace,
@@ -106,6 +107,12 @@ type
     // dcc's `-$` switches the .dproj's DCC_* properties become, in the DCC
     // task's order (TPasDProj.Switches), and its -CC (DCC_ConsoleTarget).
     Switches: TArray<string>;
+    // Its hints and warnings settings as dcc's switches (DCC_Hints,
+    // DCC_Warnings, a DCC_<ID> per identifier, DCC_Inlining:
+    // TPasDProj.WarnSwitches) and its DCC_CodePage (0: the system's) - what
+    // the index's hints and warnings answer to.
+    WarnSwitches: TArray<string>;
+    CodePage: Cardinal;
     ConsoleTarget: Boolean;
     Namespaces: TArray<string>;
     // The packages a package project requires (TPasDProj.Requires): a unit
@@ -144,6 +151,8 @@ type
     SearchPaths: TArray<string>;
     Defines: TArray<string>;
     Switches: TArray<string>;   // the creating member's, as Defines
+    WarnSwitches: TArray<string>;
+    CodePage: Cardinal;
     ConsoleTarget: Boolean;
     Namespaces: TArray<string>;
     Packages: TArray<string>;   // every member's, as Namespaces
@@ -261,6 +270,15 @@ type
     FOwner: TDictionary<string, Integer>;    // own file, lower -> analysis
     FChanged: TList<string>;                 // see ChangedFiles
     FChangedSeen: TDictionary<string, Boolean>;
+    // The hints and warnings each own unit had when an analysis first read
+    // it, by '<analysis>|<unit file, lower>': WarnRowKey -> how many. What
+    // `diagnostics` tells old rows from new by - the client group has
+    // thousands of old ones, and the row an edit just made is the one asked
+    // about. A unit written after the first load began (FFirstLoad) has an
+    // empty one: all its rows are the session's.
+    FWarnBase: TObjectDictionary<string, TDictionary<string, Integer>>;
+    FFirstLoad: TDateTime;
+    FWarningsOn: Boolean;   // unless --no-warnings
     // Own form files and the own unit directories, for the note: a form saved
     // in a designer or by another session changes no Pascal file, and PasTree
     // re-reads it silently. See FormChanges.
@@ -293,6 +311,7 @@ type
     procedure SyncAnalysis(AAnalysis: TMcpAnalysis);
     procedure ForgetUnindexed;
     procedure RecordStamps(AAnalysis: TMcpAnalysis);
+    procedure RecordWarnBase(AAnalysis: TMcpAnalysis);
     // After a module run: stamps the own files it took in that have none yet
     // - a unit a changed uses clause added, an include a changed unit now
     // pulls in - and returns them. Unstamped, their edits and their deletion
@@ -318,6 +337,11 @@ type
     // Light mode: AOn False is --no-light; ADirs the --light trees, relative
     // to the project's directory or absolute. Before Load.
     procedure SetLight(AOn: Boolean; const ADirs: TArray<string>);
+    // --no-warnings (AOn False): the analyses report errors alone, as before
+    // 0.68.0 - no hint or warning of dcc's, W1011 / W1074 / W1078 whatever
+    // the project's settings say. Before Load.
+    procedure SetWarnings(AOn: Boolean);
+    property WarningsOn: Boolean read FWarningsOn;
     // No Delphi project was found, AReason says where it was looked for; the
     // project file is the server's own program of the installed library
     // (PasMcp.Build.NoProjectProgram). Before Load.
@@ -398,6 +422,11 @@ type
     // a unit analyzed under two configurations reports two sets of errors,
     // and only its own project's are the ones a build would show. -1 = none.
     function OwnerAnalysis(const APath: string): Integer;
+    // The hints and warnings analysis AAnalysis reported for the own unit
+    // AUnitFile when it first read it: WarnRowKey -> how many. Nil: none
+    // recorded (every row is new).
+    function WarnBase(AAnalysis: Integer;
+      const AUnitFile: string): TDictionary<string, Integer>;
     // The units the analyses hold, each once, and how many are own files.
     function IndexedUnitCount(out AOwn: Integer): Integer;
     // What the index is, for an answer that found nothing in it:
@@ -435,6 +464,11 @@ type
   end;
 
 function StampOf(const APath: string; out AStamp: TMcpFileStamp): Boolean;
+// What identifies a hint or warning when the lines above it move: its file,
+// its code and its source line, whitespace collapsed - as `compile` tells a
+// build's new warnings from the old ones. AUnitFile: the model's own file.
+function WarnRowKey(AModel: TPasSemaModel; const ADiag: TSemaDiag;
+  const AUnitFile: string): string;
 function SameStamp(const A, B: TMcpFileStamp): Boolean;
 
 const
@@ -471,9 +505,11 @@ uses
   System.Diagnostics,
   System.Generics.Defaults,
   System.Masks,
+  System.DateUtils,
   Winapi.Windows,
   PasTree.Types,
   PasTree.Preprocessor,
+  PasTree.Warnings,
   PasMcp.Log,
   PasMcp.Version,
   PasMcp.GroupProj,
@@ -701,6 +737,7 @@ begin
   FConfig := AConfig;
   FPolicy := APolicy;
   FLightOn := True;
+  FWarningsOn := True;
   FAnalyses := TObjectList<TMcpAnalysis>.Create(True);
   FEscalatedMembers := TDictionary<string, Boolean>.Create;
   FConfigStamps := TDictionary<string, TMcpFileStamp>.Create;
@@ -708,6 +745,8 @@ begin
   FOwner := TDictionary<string, Integer>.Create;
   FChanged := TList<string>.Create;
   FChangedSeen := TDictionary<string, Boolean>.Create;
+  FWarnBase := TObjectDictionary<string, TDictionary<string, Integer>>.Create(
+    [doOwnsValues]);
   FFormStamps := TDictionary<string, TMcpFileStamp>.Create;
   FFormPaths := TDictionary<string, string>.Create;
   FDirStamps := TDictionary<string, TMcpFileStamp>.Create;
@@ -726,6 +765,7 @@ begin
   FOwner.Free;
   FChanged.Free;
   FChangedSeen.Free;
+  FWarnBase.Free;
   FFormStamps.Free;
   FFormPaths.Free;
   FDirStamps.Free;
@@ -815,6 +855,11 @@ procedure TMcpWorkspace.SetDcuFilter(const AFilter: TPasTextFilter;
 begin
   FDcuFilter := AFilter;
   FDcuFilterNote := ANote;
+end;
+
+procedure TMcpWorkspace.SetWarnings(AOn: Boolean);
+begin
+  FWarningsOn := AOn;
 end;
 
 procedure TMcpWorkspace.SetLight(AOn: Boolean; const ADirs: TArray<string>);
@@ -1185,6 +1230,8 @@ var
         FMembers[LIdx].SearchPaths := FMembers[LDonor].SearchPaths;
         FMembers[LIdx].Defines := FMembers[LDonor].Defines;
         FMembers[LIdx].Switches := FMembers[LDonor].Switches;
+        FMembers[LIdx].WarnSwitches := FMembers[LDonor].WarnSwitches;
+        FMembers[LIdx].CodePage := FMembers[LDonor].CodePage;
         FMembers[LIdx].Namespaces := FMembers[LDonor].Namespaces;
         FMembers[LIdx].Aliases := FMembers[LDonor].Aliases;
         FMembers[LIdx].Like := FMembers[LDonor].Name;
@@ -1268,6 +1315,8 @@ begin
           LM.SearchPaths := LD.SearchPaths;
           LM.Defines := LD.Defines;
           LM.Switches := LD.Switches;
+          LM.WarnSwitches := LD.WarnSwitches;
+          LM.CodePage := LD.CodePage;
           LM.ConsoleTarget := LD.ConsoleTarget;
           LM.Namespaces := LD.Namespaces;
           LM.Packages := LD.Requires;
@@ -1334,7 +1383,9 @@ var
         LowerCase(string.Join(';', AM.Namespaces)) + '|' +
         LowerCase(string.Join(';', AM.Packages)) + '|' + LAl + '|' +
         UpperCase(string.Join(' ', AM.Switches)) + '|' +
-        BoolToStr(AM.ConsoleTarget, True);
+        BoolToStr(AM.ConsoleTarget, True) + '|' +
+        UpperCase(string.Join(' ', AM.WarnSwitches)) + '|' +
+        IntToStr(AM.CodePage);
     end;
   end;
 
@@ -1409,6 +1460,8 @@ begin
         LA.Platform := FMembers[LIdx].Platform;
         LA.Defines := FMembers[LIdx].Defines;
         LA.Switches := FMembers[LIdx].Switches;
+        LA.WarnSwitches := FMembers[LIdx].WarnSwitches;
+        LA.CodePage := FMembers[LIdx].CodePage;
         LA.ConsoleTarget := FMembers[LIdx].ConsoleTarget;
         LA.ProjectDir := TPath.GetDirectoryName(FMembers[LIdx].ProjectFile);
         FAnalyses.Add(LA);
@@ -1429,6 +1482,17 @@ begin
           string.Join(' ', FMembers[LIdx].Switches),
           IfThen(FMembers[LIdx].ConsoleTarget, ' -CC', ''),
           string.Join(' ', LA.Switches), IfThen(LA.ConsoleTarget, ' -CC', '')]);
+      // Its hints and warnings are then the creating member's too.
+      if (LA.Members <> nil) and
+         ((not SameText(string.Join(' ', LA.WarnSwitches),
+           string.Join(' ', FMembers[LIdx].WarnSwitches))) or
+          (LA.CodePage <> FMembers[LIdx].CodePage)) then
+        Log('  %s shares analysis %d but its hints and warnings settings '
+          + 'differ: its own [%s] code page %d, analyzed with [%s] code page '
+          + '%d', [FMembers[LIdx].Name, LA.Index,
+          string.Join(' ', FMembers[LIdx].WarnSwitches),
+          FMembers[LIdx].CodePage, string.Join(' ', LA.WarnSwitches),
+          LA.CodePage]);
       LA.Members := LA.Members + [LIdx];
       FMembers[LIdx].Analysis := LA.Index;
       LA.Roots := LA.Roots + [FMembers[LIdx].MainSource];
@@ -1478,12 +1542,73 @@ begin
   end;
 end;
 
+function WarnRowKey(AModel: TPasSemaModel; const ADiag: TSemaDiag;
+  const AUnitFile: string): string;
+var
+  LFile: string;
+begin
+  LFile := AUnitFile;
+  Result := '';
+  if (ADiag.FileId >= 0) and (ADiag.FileId <= High(AModel.Tree.Source.Files))
+  then
+  begin
+    if ADiag.FileId <= High(AModel.Tree.Source.FileNames) then
+      LFile := AModel.Tree.Source.FileNames[ADiag.FileId];
+    Result := string.Join(' ', AModel.Tree.Source.Files[ADiag.FileId].LineText(
+      ADiag.Line).Trim.Split([' ', #9], TStringSplitOptions.ExcludeEmpty));
+  end;
+  Result := LowerCase(LFile) + #9 + ADiag.Code + #9 + Result;
+end;
+
+procedure TMcpWorkspace.RecordWarnBase(AAnalysis: TMcpAnalysis);
+var
+  LM: TPasSemaModel;
+  LFile, LKey, LRow: string;
+  LBase: TDictionary<string, Integer>;
+  LStamp: TMcpFileStamp;
+  LN: Integer;
+begin
+  for var LMid := 0 to AAnalysis.Proj.ModelCount - 1 do
+  begin
+    LFile := AAnalysis.Proj.ModelFile(LMid);
+    if not IsOwnFile(LFile) then
+      Continue;
+    LKey := IntToStr(AAnalysis.Index) + '|' + LowerCase(LFile);
+    if FWarnBase.ContainsKey(LKey) then
+      Continue;
+    LBase := TDictionary<string, Integer>.Create;
+    FWarnBase.Add(LKey, LBase);
+    // Written since the server started: the session's unit, nothing of it old.
+    if StampOf(LFile, LStamp) and (LStamp.Time > FFirstLoad) then
+      Continue;
+    LM := AAnalysis.Proj.Model(LMid);
+    for var LD in LM.Diags do
+    begin
+      if (LD.Msg = '') or (LD.Severity = svError) then
+        Continue;
+      LRow := WarnRowKey(LM, LD, LFile);
+      if not LBase.TryGetValue(LRow, LN) then
+        LN := 0;
+      LBase.AddOrSetValue(LRow, LN + 1);
+    end;
+  end;
+end;
+
+function TMcpWorkspace.WarnBase(AAnalysis: Integer;
+  const AUnitFile: string): TDictionary<string, Integer>;
+begin
+  if not FWarnBase.TryGetValue(IntToStr(AAnalysis) + '|' + LowerCase(AUnitFile),
+    Result) then
+    Result := nil;
+end;
+
 procedure TMcpWorkspace.RecordStamps(AAnalysis: TMcpAnalysis);
 var
   LM: TPasSemaModel;
   LStamp: TMcpFileStamp;
   LFile: string;
 begin
+  RecordWarnBase(AAnalysis);
   AAnalysis.Stamps.Clear;
   AAnalysis.Paths.Clear;
   AAnalysis.OwnModels := 0;
@@ -1531,6 +1656,8 @@ begin
       Result := Result + [LFile];
     end;
   end;
+  if Result <> nil then
+    RecordWarnBase(AAnalysis);
 end;
 
 // A report's list of files: relative, sorted, the first MAX_NAMED of them
@@ -1674,7 +1801,24 @@ begin
     // The state every unit starts in: without it a Release config's
     // `{$IFOPT D+}` code was compiled for the index and a console program's
     // units had no CONSOLE (PasTree 0.106.0).
-    Result.SwitchStart := PasStartOptState(AAnalysis.Switches);
+    // With the hints and warnings settings (PasTree 0.226.6): the analysis
+    // reports dcc's hints and warnings as the project asks for them - off,
+    // on, or as errors. Always on: the option is set before an analysis and
+    // a change of it is a rebuild, so the rows are there and the tools choose
+    // (SPEC 9.7 item 3). The code page too, or the string warnings follow
+    // the machine's.
+    // --no-warnings: the cost of it back (PasTree: +13% of a light
+    // analysis, +28% of a full one), and the way out should the passes fail
+    // on a group.
+    if FWarningsOn then
+    begin
+      Result.SwitchStart := PasStartOptState(AAnalysis.Switches +
+        AAnalysis.WarnSwitches);
+      Result.ReportOptions := [roHints, roWarnings];
+      Result.CodePage := AAnalysis.CodePage;
+    end
+    else
+      Result.SwitchStart := PasStartOptState(AAnalysis.Switches);
     Result.ConsoleTarget := AAnalysis.ConsoleTarget;
     for var LPin in AAnalysis.Pins.Values do
       Result.PinUnitFile(LPin);
@@ -1733,6 +1877,8 @@ begin
     for var LAl in LA.Aliases do
       LProj.AddUnitAlias(LAl.Alias, LAl.UnitName);
     LProj.SetProjectDir(LA.ProjectDir);
+    // The errors alone are compared with dcc's (PasTreeSection): the hints
+    // and warnings stay off here, and W1011 / W1074 / W1078 unconditional.
     LProj.SwitchStart := PasStartOptState(LA.Switches);
     LProj.ConsoleTarget := LA.ConsoleTarget;
     for var LPin in LA.Pins.Values do
@@ -1814,11 +1960,13 @@ begin
   LPrefix := Format('analysis %d (%s)', [AAnalysis.Index,
     AAnalysis.MemberNames(Self)]);
   Log('%s: %s, %d roots, %d search paths, %d defines [%s], switches [%s], '
-    + '-CC %s', [LPrefix, PlatformName(AAnalysis.Platform),
+    + '-CC %s, hints and warnings [%s], code page %d', [LPrefix,
+    PlatformName(AAnalysis.Platform),
     Length(AAnalysis.Roots), Length(AAnalysis.SearchPaths),
     Length(AAnalysis.Defines), string.Join(';', AAnalysis.Defines),
     string.Join(' ', AAnalysis.Switches),
-    IfThen(AAnalysis.ConsoleTarget, 'on', 'off')]);
+    IfThen(AAnalysis.ConsoleTarget, 'on', 'off'),
+    string.Join(' ', AAnalysis.WarnSwitches), AAnalysis.CodePage]);
   LProj := NewProject(AAnalysis);
   try
     // The old project donates every unchanged parse: lent by its workspace
@@ -2079,6 +2227,9 @@ var
 begin
   LSW := TStopwatch.StartNew;
   FLoadError := '';
+  // UTC, as StampOf reads a file's time.
+  if FFirstLoad = 0 then
+    FFirstLoad := TTimeZone.Local.ToUniversalTime(Now);
   try
     try
       SetState('reading the project');
@@ -2097,6 +2248,9 @@ begin
       if FDcuFilterNote <> '' then
         Log('--format-dcu: compiled units'' generated source laid out by %s',
           [FDcuFilterNote]);
+      if not FWarningsOn then
+        Log('hints and warnings off (--no-warnings): the analyses report '
+          + 'errors alone');
       if not FLightOn then
         Log('light mode off (--no-light): library units are analyzed in full')
       else
@@ -2563,6 +2717,9 @@ var
   LN: Integer;
   LKeys: TArray<string>;
 begin
+  if not FWarningsOn and (AA.Index = 0) then
+    ASb.AppendLine('  hints and warnings off (--no-warnings): `diagnostics` '
+      + 'lists errors alone');
   if not FLightOn then
   begin
     ASb.AppendLine('  light mode off (--no-light): library units analyzed in '
