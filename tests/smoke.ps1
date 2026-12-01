@@ -790,7 +790,13 @@ Check 'lint files none held' (Block $b 'lint {"file":"AppB/uNope.pas,AppB/uNope2
 Check 'lint conditional move' (Block $b 'lint {"file":"AppB/uLintDef.pas"}') @('AppB\uLintDef.pas:13:3: uses-to-implementation System.Classes - used only in the implementation (first at line 28, in LintDef); it is inside {$IFDEF FIXTURE_A} at line 11 - move it with its condition')
 Check 'lint other defines' (Block $b 'lint {"file":"AppB/uLintLast.pas"}') @('AppB\uLintLast.pas:11:3: unused-uses uLintOnce - no name of it is used here; but removing it leaves uLintOnce (initialization) out of AppB', 'AppB\uLintLast.pas:12:3: unused-uses uLintTwinA - no name of it is used here; but it declares an overload of `LintTwin`, called at AppB\uLintLast.pas:19 - removed, the call may take another overload')
 Check 'lint nothing' (Block $b 'lint {"file":"Shared/uShapes.pas"}') @('no findings (unused-uses, uses-to-implementation) in Shared\uShapes.pas')
-Check 'lint bad rule' (Block $b 'lint {"rules":"nope"}') @('unknown rule `nope` - the rules: unused-uses, uses-to-implementation, unused-symbol, unreferenced-units')
+Check 'lint bad rule' (Block $b 'lint {"rules":"nope"}') @('unknown rule `nope` - the rules: unused-uses, uses-to-implementation, unused-symbol, unreferenced-units, warnings')
+# lint `warnings`: dcc's hints and warnings of the units, every one, from
+# the index (uMembers' W1055), counted by number; a unit with none (the
+# empty case); beside another rule, one answer.
+Check 'lint warnings' (Block $b 'lint {"rules":"warnings"}') @('1 finding in 1 file of ', ' own units: warnings 1', 'warnings by number: W1055 1', "AppA\uMembers.pas:37:3: warnings W1055 PUBLISHED caused RTTI (`$M+) to be added to type 'TDerived' (in TDerived)", '(warnings: the index''s reading of dcc''s hints and warnings, 62 of its numbers - `compile` with `show: all` is the compiler''s own list)') @('The index judges')
+Check 'lint warnings none' (Block $b 'lint {"rules":"warnings","file":"Shared/uShapes.pas"}') @('no findings (warnings) in Shared\uShapes.pas') @('the index''s reading')
+Check 'lint warnings with uses' (Block $b 'lint {"rules":"warnings,unused-uses","file":"AppA/uMembers.pas"}') @('1 finding in 1 file of 1 own unit: warnings 1')
 # unreferenced-units: PasTree's FindUnreferencedUnits over every analysis -
 # the lint fixture's units, listed by programs that call nothing of them.
 Check 'lint unreferenced-units' (Block $b 'lint {"rules":"unreferenced-units"}') @('33 findings in 33 files of 44 own units: unreferenced-units 33 - 4 with a "but"', 'AppB\uColors.pas:1:6: unreferenced-units uColors - no program of the group uses it; listed by uBoxes.pas (no name of it used) and uLint.pas (no name of it used)', 'AppB\uLintReg.pas:1:6: unreferenced-units uLintReg - no program of the group uses it; listed by uLintAlias.pas (no name of it used) and uLintBase.pas (no name of it used); but it has initialization') @('uShapes -', 'uAppA -')
@@ -1488,7 +1494,9 @@ Check 'lint after rows applied text' $afterText @("uses`r`n  uDisk;`r`n", "imple
 # are one line unless `kinds` names field. The diff is the change that left
 # DayMinutes dead (its call replaced): it lists DayMinutes and CPerDay alone,
 # not what was unused before it; a diff that only reflows a line lists
-# nothing (the empty case). `apply` with it removes those two.
+# nothing (the empty case). `apply` with it removes those two. With `diff`
+# alone the warnings rule is asked too: LText's H2164 is the ninth row of the
+# unit, on no added line and not new, so not listed.
 Write-Host '--- CLI, lint: locals, folded fields, diff'
 $deadCopy = Join-Path ([IO.Path]::GetTempPath()) ('pastree-mcp-smoke-dead-' + [Guid]::NewGuid().ToString('N'))
 $deadCalls = $deadCopy + '.calls'
@@ -1512,8 +1520,8 @@ Check 'lint locals' $deadParts[1] @('8 findings in 1 file of 1 own unit: unused-
 Check 'lint fields listed' $deadParts[2] @('listed: 3 of them - unused-symbol of kind field', 'uDead.pas:7:5: unused-symbol TOldLayout.Head (field) - nothing in the group uses it, but [1]', 'uDead.pas:10:5: unused-symbol TOldLayout.Pad (field)') @('of its fields', 'Update.')
 Check 'lint kinds local' $deadParts[3] @('listed: 4 of them - unused-symbol of kind local', 'Update.CPerDay (local const)', 'Update.LText (local var)') @('DayMinutes (function)', 'TOldLayout')
 Check 'lint symbol local' $deadParts[4] @('uDead.pas:20:3: unused Update.CPerDay (local const) - used only by unused DayMinutes - it goes with it')
-Check 'lint diff' $deadParts[5] @('diff: 1 file, 2 changed lines of code, 1 name it removes more often than it adds - the rows its added lines declare, what its removals left unused, and what goes with them: 2 of the 8 rows of the units checked', 'uDead.pas:20:3: unused-symbol Update.CPerDay (local const) - used only by unused DayMinutes', 'uDead.pas:29:12: unused-symbol DayMinutes (function)') @('CTolerance', 'TPair', 'LText', 'TOldLayout')
-Check 'lint diff empty' $deadParts[6] @('diff: 1 file, 2 changed lines of code, 0 names it removes more often than it adds', '0 of the 8 rows of the units checked', 'no findings (unused-uses, unused-symbol) in uDead.pas')
+Check 'lint diff' $deadParts[5] @('diff: 1 file, 2 changed lines of code, 1 name it removes more often than it adds - the rows its added lines declare, what its removals left unused, and what goes with them, the hints and warnings on its added lines or made since the index first read the unit: 2 of the 9 rows of the units checked', 'uDead.pas:20:3: unused-symbol Update.CPerDay (local const) - used only by unused DayMinutes', 'uDead.pas:29:12: unused-symbol DayMinutes (function)') @('CTolerance', 'TPair', 'LText', 'TOldLayout')
+Check 'lint diff empty' $deadParts[6] @('diff: 1 file, 2 changed lines of code, 0 names it removes more often than it adds', '0 of the 9 rows of the units checked', 'no findings (unused-uses, unused-symbol, warnings) in uDead.pas')
 Check 'lint diff with symbol' $deadParts[7] @('`diff` narrows the rows of the units it changes - with `symbol` each declaration named answers; give one or the other')
 Check 'lint diff no unit' $deadParts[8] @('the diff changes no unit any analysis holds')
 Check 'lint diff apply' $deadParts[9] @('2 declarations removed from 1 file, with what goes with them')
@@ -1729,6 +1737,10 @@ try {
     Check 'diagnostics raised warning' (ToolText $r) @('1 diagnostics in 1 files', "E1035 Return value of function 'NoResult' might be undefined (in NoResult)", 'E1035 - E1037 are warnings the project''s settings raise to errors', '(1 hint not listed - `show: all`)')
     [IO.File]::WriteAllText($unit, $text2, $utf8)
     $null = Rpc 83 'tools/call' '{"name":"find","arguments":{"query":"TCircle"}}'
+    # lint with the diff of that edit: the hint on its added line, beside
+    # what it left unused - and not uMembers' old warning.
+    $r = Rpc 84 'tools/call' '{"name":"lint","arguments":{"diff":"--- a/AppA/uAppA.pas\n+++ b/AppA/uAppA.pas\n@@ -17,1 +17,2 @@\n   LShape: TShape;\n+  LUnused: Integer;\n"}}'
+    Check 'lint diff warnings' (ToolText $r) @('the hints and warnings on its added lines or made since the index first read the unit', "AppA\uAppA.pas:18:3: warnings H2164 Variable 'LUnused' is declared but never used in 'RunA' (in RunA)", 'The index judges every variable of a routine') @('W1055')
     # A call sent while a build runs is answered before the build is: the
     # build has a thread of its own.
     Send 9 'tools/call' '{"name":"compile","arguments":{"member":"AppA","rebuild":true}}'

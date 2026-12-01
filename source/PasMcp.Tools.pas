@@ -14713,12 +14713,14 @@ const
   LINT_USES_TO_IMPL = 'uses-to-implementation';
   LINT_UNUSED_SYMBOL = 'unused-symbol';
   LINT_UNREFERENCED = 'unreferenced-units';
+  LINT_WARNINGS = 'warnings';
   // The rules run when `rules` names none: unused-symbol and
   // unreferenced-units are asked by name (a pass over every own unit's
-  // bindings, the whole program's reach - and different questions).
+  // bindings, the whole program's reach - and different questions), and so
+  // is warnings (a real group has thousands, there before the session).
   LINT_RULES: TArray<string> = [LINT_UNUSED_USES, LINT_USES_TO_IMPL];
   LINT_ALL_RULES: TArray<string> = [LINT_UNUSED_USES, LINT_USES_TO_IMPL,
-    LINT_UNUSED_SYMBOL, LINT_UNREFERENCED];
+    LINT_UNUSED_SYMBOL, LINT_UNREFERENCED, LINT_WARNINGS];
   // Doubts and bindings named on one row; past them, counted.
   MAX_LINT_NAMED = 3;
 
@@ -18036,9 +18038,152 @@ begin
       Result := Result + [ARows[LI]];
 end;
 
+{ lint `warnings` (SPEC 9.7 item 3): dcc's hints and warnings of the units
+  asked about, as the analyses report them under the project's settings -
+  what `compile` with `show: all` lists after a build of the whole project.
+  Every one, old or new: "clean up the warnings of this unit" is the
+  question, where `diagnostics` answers "what did my edit add". Each unit
+  from its owner analysis, as `diagnostics` reads it; errors are not rows (a
+  warning the settings raise to an error is `diagnostics`'). With ADiff:
+  the rows on a line the diff adds, and those made since the unit was first
+  read (TMcpWorkspace.WarnBase) - a flow row stands where a variable is
+  read, which may be a line the change did not touch. AAll: the rows before
+  that cut. AFlow: a row of dcc's flow analysis or its unused variables is
+  among them (the note on what the index judges past dcc). }
+// "W1057 12, H2164 3": the warnings rows of ARows by their number, most
+// first, twelve numbers at most.
+function WarnCodeCounts(const ARows: TArray<TLintRow>): string;
+var
+  LByCode: TDictionary<string, Integer>;
+  LCodes: TArray<TPair<string, Integer>>;
+  LN: Integer;
+begin
+  LByCode := TDictionary<string, Integer>.Create;
+  try
+    for var LRow in ARows do
+      if LRow.Rule = LINT_WARNINGS then
+      begin
+        if not LByCode.TryGetValue(LRow.Kind, LN) then
+          LN := 0;
+        LByCode.AddOrSetValue(LRow.Kind, LN + 1);
+      end;
+    LCodes := LByCode.ToArray;
+  finally
+    LByCode.Free;
+  end;
+  TArray.Sort<TPair<string, Integer>>(LCodes,
+    TComparer<TPair<string, Integer>>.Construct(
+    function(const L, R: TPair<string, Integer>): Integer
+    begin
+      Result := R.Value - L.Value;
+      if Result = 0 then
+        Result := CompareText(L.Key, R.Key);
+    end));
+  Result := '';
+  for var LI := 0 to Min(High(LCodes), 11) do
+    Result := Result + IfThen(Result <> '', ', ') + Format('%s %d',
+      [LCodes[LI].Key, LCodes[LI].Value]);
+  if Length(LCodes) > 12 then
+    Result := Result + Format(' and %d more numbers', [Length(LCodes) - 12]);
+end;
+
+procedure LintWarnings(AWs: TMcpWorkspace; const AFiles: TArray<string>;
+  ADiff: TLintDiff; AEnclosing: TEnclosing; ARows: TList<TLintRow>;
+  out AAll: Integer; out AFlow: Boolean);
+var
+  LM: TPasSemaModel;
+  LSeen: TDictionary<string, Boolean>;
+  LUsed: TDictionary<string, Integer>;
+  LBase: TDictionary<string, Integer>;
+  LUnit, LDiagFile, LKey, LWhere: string;
+  LRow: TLintRow;
+  LOwner, LHave, LTook: Integer;
+  LIsNew: Boolean;
+begin
+  AAll := 0;
+  AFlow := False;
+  LSeen := TDictionary<string, Boolean>.Create;
+  LUsed := TDictionary<string, Integer>.Create;
+  try
+    for var LA in AWs.Analyses do
+    begin
+      if LA.Proj = nil then
+        Continue;
+      for var LMid := 0 to LA.Proj.ModelCount - 1 do
+      begin
+        LUnit := LA.Proj.ModelFile(LMid);
+        if not MatchText(LUnit, AFiles) or LA.Proj.IsLight(LMid) then
+          Continue;
+        LOwner := AWs.OwnerAnalysis(LUnit);
+        if (LOwner >= 0) and (LOwner <> LA.Index) then
+          Continue;
+        LM := LA.Proj.Model(LMid);
+        LBase := AWs.WarnBase(LA.Index, LUnit);
+        LUsed.Clear;
+        for var LD in LM.Diags do
+        begin
+          if (LD.Msg = '') or (LD.Severity = svError) then
+            Continue;
+          if (LD.FileId >= 0) and (LD.FileId <= High(LM.Tree.Source.FileNames))
+          then
+            LDiagFile := LM.Tree.Source.FileNames[LD.FileId]
+          else
+            LDiagFile := LUnit;
+          LKey := LowerCase(LDiagFile) + ':' + IntToStr(LD.Line) + ':' +
+            IntToStr(LD.Col) + ':' + LD.Code + ':' + LD.Msg;
+          if not LSeen.TryAdd(LKey, True) then
+            Continue;
+          Inc(AAll);
+          if ADiff <> nil then
+          begin
+            // As `diagnostics` tells old from new: as many rows of a key as
+            // the unit had are old.
+            LIsNew := LBase <> nil;
+            if LIsNew then
+            begin
+              LKey := WarnRowKey(LM, LD, LUnit);
+              if not LBase.TryGetValue(LKey, LHave) then
+                LHave := 0;
+              if not LUsed.TryGetValue(LKey, LTook) then
+                LTook := 0;
+              if LTook < LHave then
+              begin
+                LUsed.AddOrSetValue(LKey, LTook + 1);
+                LIsNew := False;
+              end;
+            end;
+            if not LIsNew and not ADiff.Added(LDiagFile, LD.Line) then
+              Continue;
+          end;
+          if (Length(LD.Code) = 5) and (IndexStr(Copy(LD.Code, 2, 4), ['1035',
+             '1036', '1037', '2077', '2164']) >= 0) then
+            AFlow := True;
+          LRow := Default(TLintRow);
+          LRow.FilePath := LDiagFile;
+          LRow.Line := LD.Line;
+          LRow.Col := LD.Col;
+          LRow.Rule := LINT_WARNINGS;
+          // Its code, for the header's count by code.
+          LRow.Kind := LD.Code;
+          LWhere := AEnclosing.NameAt(LDiagFile, LD.Line, LD.Col, False);
+          LRow.Text := LD.Msg + IfThen(LWhere <> '', ' (in ' + LWhere + ')',
+            '');
+          ARows.Add(LRow);
+        end;
+      end;
+    end;
+  finally
+    LUsed.Free;
+    LSeen.Free;
+  end;
+end;
+
 function ToolLint(AWs: TMcpWorkspace; AArgs: TJSONObject): string;
 var
   LRules, LAskedFiles: TArray<string>;
+  LWarn, LOnlyWarn, LWarnFlow: Boolean;
+  LWarnAll: Integer;
+  LWarnRows: TList<TLintRow>;
   LFile, LIn, LKey, LNotHeld: string;
   LLimit, LShown, LDoubts, LN, LAsked: Integer;
   LUnused, LMove, LSymbols, LSure, LUnref, LApply, LAfterRows: Boolean;
@@ -18101,11 +18246,23 @@ begin
   if (LRules = nil) and (LKinds <> nil) then
     LRules := [LINT_UNUSED_SYMBOL];
   // `diff` alone: the cleanup after a change - what it left unused.
+  // And the hints and warnings it made, where the index has them.
   if (LRules = nil) and (AArgs.GetValue('diff') <> nil) and
      not (AArgs.GetValue('diff') is TJSONNull) then
+  begin
     LRules := [LINT_UNUSED_USES, LINT_UNUSED_SYMBOL];
+    if AWs.WarningsOn then
+      LRules := LRules + [LINT_WARNINGS];
+  end;
   if LRules = nil then
     LRules := LINT_RULES;
+  LWarn := MatchText(LINT_WARNINGS, LRules);
+  if LWarn and not AWs.WarningsOn then
+    raise EToolError.Create('the server runs with `--no-warnings`: the index '
+      + 'holds no hint or warning - `compile` with `show: all` builds and '
+      + 'lists them');
+  LWarnAll := 0;
+  LWarnFlow := False;
   LUnused := MatchText(LINT_UNUSED_USES, LRules);
   LMove := MatchText(LINT_USES_TO_IMPL, LRules);
   LSymbols := MatchText(LINT_UNUSED_SYMBOL, LRules);
@@ -18119,6 +18276,8 @@ begin
   if LApply and not LUnused and not LSymbols then
     raise EToolError.Create('`apply` removes the unused-uses and '
       + 'unused-symbol rows with no "but" - add one of them to `rules`');
+  // warnings alone reads what the analyses hold: none of the uses graph.
+  LOnlyWarn := LWarn and not (LUnused or LMove or LSymbols or LUnref);
   if (LKinds <> nil) and not LSymbols then
     raise EToolError.Create('`kinds` narrows the rows of unused-symbol - '
       + 'add it to `rules`');
@@ -18164,6 +18323,7 @@ begin
   LOthers := TList<string>.Create;
   LSeen := TDictionary<string, Boolean>.Create;
   LRows := TList<TLintRow>.Create;
+  LWarnRows := TList<TLintRow>.Create;
   LLints := TObjectList<TLintAnalysis>.Create;
   LEnclosing := TEnclosing.Create(AWs);
   LSb := TStringBuilder.Create;
@@ -18213,13 +18373,16 @@ begin
     if LSymbols and LUnused then
       LintUnusedSymbols(AWs, LFiles.ToArray, LRows, LSkipped, LInRow, LFoot,
         LLints);
-    for LL in LLints do
+    if not LOnlyWarn then
     begin
-      LL.AfterRows := LUnused and (LSymbols or LAfterRows);
-      LL.AskTree(LFiles.ToArray);
+      for LL in LLints do
+      begin
+        LL.AfterRows := LUnused and (LSymbols or LAfterRows);
+        LL.AskTree(LFiles.ToArray);
+      end;
+      for var LF in LFiles do
+        LintUses(AWs, LF, LLints, LEnclosing, LUnused, LMove, True, LRows);
     end;
-    for var LF in LFiles do
-      LintUses(AWs, LF, LLints, LEnclosing, LUnused, LMove, True, LRows);
     if LUnused then
     begin
       LAsked := LRows.Count;
@@ -18229,24 +18392,35 @@ begin
       LRows.DeleteRange(LAsked, LRows.Count - LAsked);
     end;
     // Light mode: the initializations the rows met unread, read.
-    EnsureLintEffects(AWs, LLints);
+    if not LOnlyWarn then
+      EnsureLintEffects(AWs, LLints);
     if LSymbols and not LUnused then
       LintUnusedSymbols(AWs, LFiles.ToArray, LRows, LSkipped, LInRow, LFoot);
     if LUnref then
       LintUnreferenced(AWs, LFiles.ToArray, LRows);
+    // After every query above: a query that changes the analysis starts the
+    // tool again, and these rows are read from the models as they are.
+    if LWarn then
+      LintWarnings(AWs, LFiles.ToArray, LDiff, LEnclosing, LWarnRows, LWarnAll,
+        LWarnFlow);
     LArr := LRows.ToArray;
-    if LDiff <> nil then
+    if LDiff = nil then
+      LArr := LArr + LWarnRows.ToArray
+    else
     begin
-      LDiffAll := Length(LArr);
-      LArr := LintDiffRows(AWs, LDiff, LArr);
+      // The warnings rows are cut by LintWarnings: on an added line, or new.
+      LDiffAll := Length(LArr) + LWarnAll;
+      LArr := LintDiffRows(AWs, LDiff, LArr) + LWarnRows.ToArray;
       LSb.AppendLine(Format('diff: %s, %d changed lines of code, %s it '
         + 'removes more often than it adds%s - the rows its added lines '
-        + 'declare, what its removals left unused, and what goes with them: '
+        + 'declare, what its removals left unused, and what goes with them%s: '
         + '%d of the %d rows of the units checked', [Plural(LDiff.Files.Count,
         'file'), LDiff.Lines, Plural(LDiff.Words.Count, 'name'),
         IfThen(LDiffMore <> nil,
         Format('; %s declaring one checked too', [Plural(Length(LDiffMore),
-        'unit')]), ''), Length(LArr), LDiffAll]));
+        'unit')]), ''), IfThen(LWarn, ', the hints and warnings on its added '
+        + 'lines or made since the index first read the unit', ''),
+        Length(LArr), LDiffAll]));
     end;
     // Written before the rows are listed: they say what was there.
     LApplied := '';
@@ -18302,6 +18476,10 @@ begin
         end;
       if LKey <> '' then
         LSb.AppendLine('unused-symbol by kind: ' + LKey);
+      // The warnings by their number, most first: W1057 by the hundred is
+      // one decision, not a hundred rows to read.
+      if LByRule.ContainsKey(LINT_WARNINGS) then
+        LSb.AppendLine('warnings by number: ' + WarnCodeCounts(LArr));
       // The rows the rows make: dead with them, or holding what nothing reads.
       var LByRows := 0;
       var LWritten := 0;
@@ -18401,10 +18579,19 @@ begin
         'member')]));
     if LFoot <> '' then
       LSb.AppendLine(LFoot);
+    // Said with rows only: what they are beside a build's.
+    if LWarn and LByRule.ContainsKey(LINT_WARNINGS) then
+      LSb.AppendLine('(warnings: the index''s reading of dcc''s hints and '
+        + 'warnings, 62 of its numbers - `compile` with `show: all` is the '
+        + 'compiler''s own list' + IfThen(LWarnFlow, '. The index judges '
+        + 'every variable of a routine - dcc its 31 heaviest - and code '
+        + 'below a unit''s first error, so a build may print fewer of W1035 '
+        + '- W1037, H2077 and H2164', '') + ')');
     if LApplied <> '' then
       LSb.AppendLine(LApplied);
     Result := LSb.ToString.TrimRight;
   finally
+    LWarnRows.Free;
     LDiff.Free;
     LByFile.Free;
     LByRule.Free;
@@ -24346,7 +24533,12 @@ const
     + 'diff`) is the cleanup after a change: its units and those declaring '
     + 'a name it removed are checked, and listed are the declarations its '
     + 'added lines make, the declarations and `uses` entries its removals '
-    + 'left unused, and what goes with them - not what was unused before. '
+    + 'left unused, and what goes with them - not what was unused before - '
+    + 'and the hints and warnings it made. '
+    + 'warnings (asked by name): dcc''s hints and warnings of a unit under '
+    + 'the project''s settings, every one, with no build - cleaning a unit of '
+    + 'its warnings without `compile` and `show: all`; the header counts '
+    + 'them by number (what an edit just added: `diagnostics`). '
     + 'unreferenced-units (asked by name): an own unit no program of the '
     + 'group reaches but through unused `uses` entries - it goes once they '
     + 'do (a unit whose initialization registers something is never '
@@ -24363,7 +24555,7 @@ const
     + '"inputSchema":{"type":"object","properties":{'
     + '"rules":{"type":"string","description":"Comma-separated: '
     + 'unused-uses, uses-to-implementation (the default: both), '
-    + 'unused-symbol, unreferenced-units"},'
+    + 'unused-symbol, unreferenced-units, warnings"},'
     + '"apply":{"type":"boolean","description":"Write: take the '
     + 'unused-uses and unused-symbol rows with no `but` out of their files '
     + '(default false)"},'

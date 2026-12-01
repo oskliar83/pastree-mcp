@@ -16,7 +16,7 @@ unit PasMcp.Version;
 interface
 
 const
-  PasTreeMcpVersion = '0.68.0';
+  PasTreeMcpVersion = '0.69.0';
   // 0.228.1: the index's hints and warnings (ReportOptions, 0.218.0 -
   // 0.226.6; TPasDProj.WarnSwitches and CodePage - a compile error without
   // them). 0.226.7: a module run over text-demoted units, which every edit
