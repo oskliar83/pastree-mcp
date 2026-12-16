@@ -57,6 +57,7 @@ uses
   PasMcp.Workspace in 'source\PasMcp.Workspace.pas',
   PasMcp.Build in 'source\PasMcp.Build.pas',
   PasMcp.Tools in 'source\PasMcp.Tools.pas',
+  PasMcp.HookPipe in 'source\PasMcp.HookPipe.pas',
   PasMcp.Server in 'source\PasMcp.Server.pas',
   PasMcp.Hook in 'source\PasMcp.Hook.pas';
 

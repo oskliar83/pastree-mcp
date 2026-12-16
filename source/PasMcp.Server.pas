@@ -24,6 +24,10 @@ unit PasMcp.Server;
     behind it, and its answer may come after theirs: JSON-RPC matches an
     answer to its request by id.
   - Writes to stdout are serialized by TMcpTransport, a message at a time.
+  - The grep hook's requests (PasMcp.HookPipe) come on a named pipe for the
+    project's directory, read on threads of their own, and go through the
+    same queue as mtHook tasks - the executor stays the index's one reader -
+    and their answers go back down the pipe, never to stdout.
 
   The initial analysis runs on a thread of its own too, started once the
   project is known (Settle). A client with MCP roots is asked for them after
@@ -56,13 +60,15 @@ uses
   System.Generics.Collections,
   PasMcp.Transport,
   PasMcp.Workspace,
-  PasMcp.Tools;
+  PasMcp.Tools,
+  PasMcp.HookPipe;
 
 type
-  TMcpTaskKind = (mtCall, mtFinish);
+  TMcpTaskKind = (mtCall, mtFinish, mtHook);
 
   // A tools/call on its way through the queue: its call, then - for a
-  // deferred tool - its Finish.
+  // deferred tool - its Finish. Or a grep hook's request (mtHook): its calls
+  // in Args, its answer to HookAnswer, never to stdout.
   TMcpTask = class
   public
     Kind: TMcpTaskKind;
@@ -73,6 +79,8 @@ type
     Token: string;         // _meta.progressToken as JSON, '' when none
     Job: TDeferredTool;    // owned; set under TMcpServer's lock
     Cancelled: Boolean;    // under TMcpServer's lock
+    HookAnswer: THookAnswer;
+    HookTimeout: UInt64;   // a hook request: tick count it must start by
     destructor Destroy; override;
   end;
 
@@ -111,6 +119,8 @@ type
     procedure RunCall(ATask: TMcpTask);
     procedure StartWork(ATask: TMcpTask);
     procedure RunFinish(ATask: TMcpTask);
+    procedure HookRequest(const ARequest: string; const AAnswer: THookAnswer);
+    procedure RunHookCalls(ATask: TMcpTask);
     procedure Answer(ATask: TMcpTask; const AText: string; AIsError: Boolean);
   public
     constructor Create(AWs: TMcpWorkspace; ATransport: TMcpTransport);
@@ -134,6 +144,7 @@ uses
   System.SysUtils,
   System.Classes,
   System.StrUtils,
+  Winapi.Windows,
   PasMcp.Version,
   PasMcp.Log;
 
@@ -230,6 +241,10 @@ begin
     begin
       LWs.Load;
     end).Start;
+  // The grep hook's requests: on the project's directory, the one the hook
+  // finds from the session's - after the roots switch, the root's.
+  if (LWs.NoProject = '') and (LWs.ProjectFile <> '') then
+    StartHookListener(ExtractFileDir(LWs.ProjectFile), HookRequest);
   FSettledEvt.SetEvent;
 end;
 
@@ -470,7 +485,9 @@ begin
     if LTask = nil then
       Break;
     try
-      if LTask.Kind = mtCall then
+      if LTask.Kind = mtHook then
+        RunHookCalls(LTask)
+      else if LTask.Kind = mtCall then
         RunCall(LTask)
       else
         RunFinish(LTask);
@@ -595,6 +612,145 @@ begin
   Answer(ATask, LText, LIsError);
   // Off the list now, so the reader cannot reach its job any more.
   ATask.Free;
+end;
+
+// On a pipe's thread: a grep hook's request, into the queue behind the
+// agent's own calls - the executor is the index's one reader.
+procedure TMcpServer.HookRequest(const ARequest: string;
+  const AAnswer: THookAnswer);
+var
+  LV: TJSONValue;
+  LTask: TMcpTask;
+begin
+  LV := TJSONObject.ParseJSONValue(ARequest);
+  if not (LV is TJSONObject) then
+  begin
+    LV.Free;
+    AAnswer('{"ok":false,"text":"not a JSON object"}');
+    Exit;
+  end;
+  LTask := TMcpTask.Create;
+  LTask.Kind := mtHook;
+  LTask.Name := 'grep hook';
+  LTask.Args := TJSONObject(LV);
+  LTask.HookAnswer := AAnswer;
+  LTask.HookTimeout := GetTickCount64 + Cardinal(LTask.Args.GetValue<Integer>(
+    'timeout_ms', 3000));
+  FQueue.PushItem(LTask);
+end;
+
+// On the executor: the hook's calls in turn, the first answered without an
+// error its answer. Not started in time - the load still running, a long call
+// ahead of it - it is refused: the hook has stopped waiting and given its
+// note, and an answer nobody reads would only hold the agent's next call.
+// For the same reason a call still running when the hook stops waiting is
+// cancelled as notifications/cancelled cancels one (the light-mode queries
+// poll it), and the next call of the request is not started.
+procedure TMcpServer.RunHookCalls(ATask: TMcpTask);
+var
+  LCalls: TJSONValue;
+  LResp: TJSONObject;
+  LText, LTool: string;
+  LIsError, LOk: Boolean;
+  LAt: Integer;
+  LJob: TDeferredTool;
+  LDeadline: UInt64;
+begin
+  LDeadline := ATask.HookTimeout;
+  LResp := TJSONObject.Create;
+  try
+    LOk := False;
+    LAt := -1;
+    LText := '';
+    LCalls := ATask.Args.GetValue('calls');
+    if GetTickCount64 > ATask.HookTimeout then
+      LText := 'not started in time'
+    else if not FWs.IsReady then
+      LText := 'the index is still loading'
+    // A session in a directory of none of its units - a fixture inside the
+    // repository, another project below this one - is not this server's: the
+    // hook asked every project directory up from the session's.
+    else if (ATask.Args.GetValue<string>('cwd', '') <> '') and
+      not FWs.HoldsDir(ATask.Args.GetValue<string>('cwd', '')) then
+      LText := 'not this project''s directory'
+    else if LCalls is TJSONArray then
+      for var LI := 0 to TJSONArray(LCalls).Count - 1 do
+      begin
+        if GetTickCount64 > LDeadline then
+        begin
+          LText := 'not done in time';
+          Break;
+        end;
+        if not (TJSONArray(LCalls).Items[LI] is TJSONObject) then
+          Continue;
+        var LCall := TJSONObject(TJSONArray(LCalls).Items[LI]);
+        LTool := LCall.GetValue<string>('tool', '');
+        if not MatchStr(LTool, cHookTools) then
+        begin
+          LText := Format('`%s` is not served to the hook', [LTool]);
+          Continue;
+        end;
+        var LArgs: TJSONObject := nil;
+        if LCall.GetValue('arguments') is TJSONObject then
+          LArgs := TJSONObject(LCall.GetValue('arguments'));
+        LText := CallTool(FWs, LTool, LArgs, LIsError, LJob, nil,
+          function: Boolean
+          begin
+            Result := GetTickCount64 > LDeadline;
+          end);
+        // The hook's tools answer at once; a deferred one is not served.
+        LJob.Free;
+        if GetTickCount64 > LDeadline then
+        begin
+          LText := 'not done in time';
+          Break;
+        end;
+        // A search that found no declaration answers without an error - for
+        // the agent's call it is an answer, in a grep's place it is not: the
+        // grep may find the name in text the index does not hold.
+        // Several names (`=== 1 of N`) count as not found when none was.
+        var LSections := 0;
+        var LEmpty := 0;
+        var LHead := '';
+        for var LLine in LText.Split([#10]) do
+        begin
+          if LLine.StartsWith('=== ') then
+            Inc(LSections)
+          else if LLine.StartsWith('no declaration') then
+            Inc(LEmpty);
+          if (LHead = '') and (LLine.Trim <> '') and
+             not LLine.StartsWith('(index: ') then
+            LHead := LLine;
+        end;
+        if (LHead.StartsWith('no declaration')) or ((LSections > 0) and
+           (LEmpty >= LSections)) then
+          LIsError := True;
+        // No declaration of the name: `find` of it, next, finds none either -
+        // it is there for an ambiguous one.
+        if LHead.StartsWith('no declaration') then
+          Break;
+        if not LIsError then
+        begin
+          LOk := True;
+          LAt := LI;
+          Break;
+        end;
+      end;
+    LResp.AddPair('ok', TJSONBool.Create(LOk));
+    LResp.AddPair('call', TJSONNumber.Create(LAt));
+    LResp.AddPair('text', LText);
+    Log('grep hook: %s, %d chars', [IfThen(LOk, 'answered by call ' +
+      IntToStr(LAt), 'not answered (' + Copy(LText, 1, 80) + ')'), Length(LText)]);
+    try
+      ATask.HookAnswer(LResp.ToJSON);
+    except
+      on E: Exception do
+        Log('grep hook: answer not written: %s', [E.Message]);
+    end;
+  finally
+    LResp.Free;
+    ATask.Free;
+  end;
 end;
 
 // Takes the task off the list and answers it - unless it was cancelled.

@@ -239,13 +239,24 @@ A search for a name - an identifier with both cases in it, `TFoo`,
 grep, rg, findstr or Select-String in a command naming a Pascal file or
 searching recursively; not a search in files named one by one, which is
 a read, nor one with no file that reads a pipe - a build's output), or
-`sed -n A,Bp` of a Pascal file, is denied once with a note naming the call
-that answers it (`references`, `find`, `callers`, `source` with `lines` -
-one `targets` entry per range when sed reads several). The same command run again goes through:
-a search for a comment or a string is the agent's to make. At most one note
-per 10 minutes, and none within 5 minutes of a pastree call - the agent
-knows the tools then. About 15 ms a call; it reads no project and writes
-no log, only a small state file per agent under
+`sed -n A,Bp` of a Pascal file, is answered in the grep's place by the
+session's running server: the hook asks it over a named pipe for the
+project's directory (the nearest one up from the session's directory whose
+server listens and holds it - its project's directory, or one its own units
+lie in or below: a fixture inside a repository is not its server's) and denies the grep with the answer - `references` of the
+name (`mode: files` for a Grep listing files, `count` for one counting;
+several names, `targets`), `find` for a declaration search or a name
+`references` cannot take (ambiguous, a wildcard), `source` with `lines` for
+a sed. The answer is cut at 8,000 characters. The server runs only the
+reading tools for it, in the queue behind the agent's own calls. When no
+server answers within 4 seconds - none started for the directory, the load
+not done, no declaration of the name - the grep is denied once with a note
+naming the call that answers it instead, at most one note per 10 minutes and
+none within 5 minutes of a pastree call. Either way the same command run
+again goes through: a search for a comment or a string is the agent's to
+make. About 15 ms a call without a server, 0.3 s to a few seconds with one;
+the hook reads no project and writes no log (the server logs each request:
+`grep hook: answered by call 0`), only a small state file per agent under
 `%TEMP%\pastree-mcp\hook` - the session's, and each subagent's of its own
 (its `agent_id`), so the agents of one session do not share a note or the
 5 minutes. Any failure lets the call through.

@@ -417,6 +417,10 @@ type
     // alone left such a unit's uncompiled uses unsaid, and the installed
     // library is too large to scan per call.
     function IsProjectSource(const APath: string): Boolean;
+    // ADir is the project's directory, or the group's own units lie in it or
+    // below it - the grep hook's question whether a session standing there is
+    // this server's (PasMcp.Server). On the executor.
+    function HoldsDir(const ADir: string): Boolean;
     // The analysis whose diagnostics speak for an own file: the one that
     // lists it (the primary member's first), else the first that holds it -
     // a unit analyzed under two configurations reports two sets of errors,
@@ -841,6 +845,20 @@ begin
     for var LDir in FExtraRoots do
       if StartsText(IncludeTrailingPathDelimiter(LDir), APath) then
         Exit(True);
+end;
+
+function TMcpWorkspace.HoldsDir(const ADir: string): Boolean;
+var
+  LDir: string;
+begin
+  LDir := LowerCase(ExcludeTrailingPathDelimiter(ADir));
+  if SameText(LDir, ExcludeTrailingPathDelimiter(ExtractFileDir(
+    FProjectFile))) then
+    Exit(True);
+  for var LKey in FDirUnits.Keys do
+    if (LKey = LDir) or LKey.StartsWith(LDir + '\') then
+      Exit(True);
+  Result := False;
 end;
 
 function TMcpWorkspace.IsProjectSource(const APath: string): Boolean;

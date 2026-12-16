@@ -1700,6 +1700,25 @@ try {
     Check 'call before edit' (ToolText $r) @('creations of TCircle', ': 1')
     if ($r.result.isError) { Write-Host 'FAIL call before edit reported isError'; $script:failures++ }
 
+    # The grep hook asks this running server (PasMcp.HookPipe): a search for a
+    # name in the copy's directory is answered in the grep's place; the same
+    # call again goes through; a name the index has nowhere gets the note.
+    $hookAsk = 'smoke-ask-' + [Guid]::NewGuid().ToString('N')
+    function AskHook([string]$Suffix, [string]$Tool, [string]$InputJson) {
+        $json = '{"session_id":"' + $hookAsk + $Suffix + '","cwd":"' + $copy.Replace('\', '\\') + '","tool_name":"' + $Tool + '","tool_input":' + $InputJson + '}'
+        $out = $json | & $Exe --hook
+        if (-not $out) { return '(passed)' }
+        $o = ($out -join "`n") | ConvertFrom-Json
+        return ($o.hookSpecificOutput.permissionDecision + ': ' + $o.hookSpecificOutput.permissionDecisionReason).Replace("`r`n", "`n")
+    }
+    Check 'hook answered' (AskHook 'a' 'Grep' '{"pattern":"TCircle","output_mode":"content"}') @('deny: pastree index answered this search in its place - `references` {"symbol":"TCircle","limit":30}:', 'TCircle (class) declared at Shared\uShapes.pas:', 'Repeat the command.')
+    Check 'hook answered again' (AskHook 'a' 'Grep' '{"pattern":"TCircle","output_mode":"content"}') @('(passed)')
+    Check 'hook answered files' (AskHook 'b' 'Grep' '{"pattern":"TCircle"}') @('"mode":"files"', 'TCircle (class) declared at Shared\uShapes.pas:21 - 3 references in 2 files', 'uAppA.pas  2')
+    Check 'hook answered lines' (AskHook 'c' 'Bash' '{"command":"sed -n 1,3p AppA/uAppA.pas"}') @('`source` {"file":"', 'uAppA.pas lines 1-3', '1	unit uAppA;')
+    Check 'hook answered declarations' (AskHook 'd' 'Grep' '{"pattern":"procedure\\s+RunA\\b","output_mode":"content"}') @('`find` {"query":"RunA"}:', 'RunA (procedure)')
+    # Nowhere in the index: neither call answers, and the note is given.
+    Check 'hook not answered' (AskHook 'e' 'Grep' '{"pattern":"NoSuchThingHere","output_mode":"content"}') @('deny: pastree index: `NoSuchThingHere` looks like a Pascal name') @('answered this search')
+
     # The edit: a second TCircle.Create in project A's unit, and a name that
     # resolves to nothing.
     $unit = Join-Path $copy 'AppA\uAppA.pas'

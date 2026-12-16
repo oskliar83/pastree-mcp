@@ -16,7 +16,7 @@ unit PasMcp.Version;
 interface
 
 const
-  PasTreeMcpVersion = '0.69.1';
+  PasTreeMcpVersion = '0.70.0';
   // 0.256.10: FindReferences lists a descendant's bare `inherited` running a
   // method (an Implicit hit, IsBareInheritedHit) and a parameter's uses from
   // either header that declares it - an older PasTree answers `references`

@@ -15,12 +15,21 @@ unit PasMcp.Hook;
   - a call of a pastree tool is remembered (the agent knows the tools);
   - a text search for a name - Grep, or grep/rg/findstr/Select-String in a
     Bash or PowerShell command - over Pascal sources, or `sed -n A,Bp` of a
-    Pascal file, is denied with a note naming the call that answers it,
-    unless a pastree tool was called in the last 5 minutes or a note was
-    given in the last 10. The same command run again then goes through: a
-    search for a comment, a string or a name built at run time is the
-    agent's to make, and the note is a hint, never a wall.
+    Pascal file, is answered by the session's running server in the grep's
+    place (0.70.0, PasMcp.HookPipe): its `references`, `find` or `source`
+    answer is the deny's reason, every time. With no server answering within
+    cAskTimeoutMs - none listening for the directory, the load not done, no
+    declaration of the name - it is denied with a note naming the call that
+    answers it, unless a pastree tool was called in the last 5 minutes or a
+    note was given in the last 10. The same command run again then goes
+    through: a search for a comment, a string or a name built at run time is
+    the agent's to make, and neither answer nor note is a wall.
   - everything else passes without a word (exit 0, nothing written).
+
+  Answered, because a note was not enough: in the usage audit of 2026-12-11
+  the agent made the named call after 27% of the notes, repeated the grep
+  after 30%, and 998 of the client group's 1,035 greps passed under the
+  10-minute limit without a note.
 
   Denied, not passed with the note as `additionalContext` beside the
   result: an agent holding the grep's answer has no reason left to ask
@@ -38,7 +47,8 @@ unit PasMcp.Hook;
 
   State per session is one small file under %TEMP%\pastree-mcp\hook. This
   mode reads no project and writes no log: stderr and stdout are the hook
-  protocol's, and anything there reaches the agent.
+  protocol's, and anything there reaches the agent. The server it asks logs
+  each request.
 }
 
 interface
@@ -58,9 +68,17 @@ uses
   System.Character,
   System.RegularExpressions,
   System.Generics.Collections,
-  Winapi.Windows;
+  Winapi.Windows,
+  PasMcp.HookPipe;
 
 const
+  // How long the hook waits for the session's server to answer a search:
+  // the agent's call waits as long. A real group's `references` takes 0.8 s
+  // at the median and 1.9 s at p90 (usage audit 2026-12-11).
+  cAskTimeoutMs = 4000;
+  // An answer longer than this is cut at a line: it stands in a grep's place,
+  // and the agent can ask the tool for the whole.
+  cAnswerChars = 8000;
   cNoteEverySeconds = 10 * 60;
   cKnowsToolsSeconds = 5 * 60;
   cPascalExts: array[0..5] of string = ('.pas', '.dpr', '.dpk', '.inc',
@@ -78,6 +96,8 @@ type
     InFile: string;    // a declaration search in one named file: that file
     FileName: string;  // a line read: the file
     Lines: TArray<string>;  // a line read: `A-B`, one per sed range
+    Mode: string;      // a Grep's output_mode as `references` takes it: files,
+                       // count, or '' for the rows
   end;
 
 function ReadStdin: string;
@@ -291,10 +311,17 @@ end;
 
 function GrepFinding(AInput: TJSONObject; out AFinding: TFinding): Boolean;
 var
-  LGlob, LType, LPath: string;
+  LGlob, LType, LPath, LMode: string;
   LPascal: Boolean;
 begin
   AFinding := Default(TFinding);
+  // Claude Code's Grep lists files unless told otherwise: the answer in its
+  // place does the same.
+  LMode := Str(AInput, 'output_mode');
+  if (LMode = '') or SameText(LMode, 'files_with_matches') then
+    AFinding.Mode := 'files'
+  else if SameText(LMode, 'count') then
+    AFinding.Mode := 'count';
   LGlob := Str(AInput, 'glob');
   LType := Str(AInput, 'type');
   LPath := Str(AInput, 'path');
@@ -663,6 +690,28 @@ begin
   until False;
 end;
 
+// Every directory from ADir up to the repository root that holds a Delphi
+// project, nearest first: the session may stand in a member's directory
+// (`uitests`, with its own .dproj) while the server's project is the group
+// above it.
+function ProjectDirsOf(const ADir: string): TArray<string>;
+var
+  LDir: string;
+begin
+  Result := nil;
+  LDir := ProjectDirOf(ADir);
+  while LDir <> '' do
+  begin
+    Result := Result + [LDir];
+    if TDirectory.Exists(LDir + '.git') or TFile.Exists(LDir + '.git') then
+      Break;
+    var LUp := ExtractFileDir(ExcludeTrailingPathDelimiter(LDir));
+    if Length(LUp) >= Length(ExcludeTrailingPathDelimiter(LDir)) then
+      Break;
+    LDir := ProjectDirOf(LUp);
+  end;
+end;
+
 // One state per agent: Claude Code gives a subagent's call its parent's
 // `session_id` and adds `agent_id`. Keyed by the session alone, the subagents
 // of a session (Explore, a workflow's agents) shared one note per 10 minutes,
@@ -681,32 +730,39 @@ begin
     LName + '.txt');
 end;
 
-// Two times, Unix seconds: the last note given, the last pastree call.
-procedure ReadState(const AFile: string; out ANoted, AUsed: Int64);
+// Two times, Unix seconds: the last note given, the last pastree call; then
+// the key of the call last denied (DenyKey), so the same call again goes
+// through.
+procedure ReadState(const AFile: string; out ANoted, AUsed: Int64;
+  out ALast: string);
 var
   LParts: TArray<string>;
 begin
   ANoted := 0;
   AUsed := 0;
+  ALast := '';
   try
     if not TFile.Exists(AFile) then
       Exit;
     LParts := TFile.ReadAllText(AFile).Trim.Split([' ']);
-    if Length(LParts) = 2 then
+    if Length(LParts) >= 2 then
     begin
       ANoted := StrToInt64Def(LParts[0], 0);
       AUsed := StrToInt64Def(LParts[1], 0);
     end;
+    if Length(LParts) >= 3 then
+      ALast := LParts[2];
   except
     // a state file another hook call is writing: as if none
   end;
 end;
 
-procedure WriteState(const AFile: string; ANoted, AUsed: Int64);
+procedure WriteState(const AFile: string; ANoted, AUsed: Int64;
+  const ALast: string);
 begin
   try
     ForceDirectories(ExtractFileDir(AFile));
-    TFile.WriteAllText(AFile, Format('%d %d', [ANoted, AUsed]));
+    TFile.WriteAllText(AFile, Format('%d %d %s', [ANoted, AUsed, ALast]).Trim);
   except
     // a note given twice is the worst of it
   end;
@@ -760,6 +816,135 @@ begin
     'anyway? Repeat the command.';
 end;
 
+// A call as one word: its tool and input, hashed (FNV-1a).
+function DenyKey(const ATool, AInput: string): string;
+var
+  LHash: UInt64;
+begin
+  LHash := 14695981039346656037;
+  for var LC in ATool + #0 + AInput do
+  begin
+    LHash := LHash xor UInt64(Ord(LC));
+    LHash := LHash * UInt64(1099511628211);
+  end;
+  Result := IntToHex(LHash, 16);
+end;
+
+function JsonStr(const AText: string): string;
+var
+  LS: TJSONString;
+begin
+  LS := TJSONString.Create(AText);
+  try
+    Result := LS.ToJSON;
+  finally
+    LS.Free;
+  end;
+end;
+
+// The calls that answer the search, in the order the server tries them: the
+// first that answers without an error is the answer. A name's uses, then -
+// ambiguous, or no declaration of that exact name - its declarations by
+// `find`, which takes parts of names.
+function CallsFor(const AFinding: TFinding): TArray<string>;
+var
+  LTargets, LQuery, LMode: string;
+begin
+  LMode := IfThen(AFinding.Mode <> '', ',"mode":' + JsonStr(AFinding.Mode));
+  if AFinding.Name = '' then
+  begin
+    LTargets := '';
+    for var LLines in AFinding.Lines do
+      LTargets := LTargets + IfThen(LTargets <> '', ',') + '{"file":' +
+        JsonStr(AFinding.FileName) + ',"lines":' + JsonStr(LLines) + '}';
+    if Length(AFinding.Lines) = 1 then
+      Result := ['{"tool":"source","arguments":' + LTargets + '}']
+    else
+      Result := ['{"tool":"source","arguments":{"targets":[' + LTargets +
+        ']}}'];
+    Exit;
+  end;
+  LQuery := '{"tool":"find","arguments":{"query":' +
+    JsonStr(string.Join('|', AFinding.Names)) + IfThen(AFinding.InFile <> '', ',"in":' + JsonStr(
+    ExtractFileName(AFinding.InFile.Replace('/', '\')))) + '}}';
+  if AFinding.Decl or string.Join('|', AFinding.Names).Contains('*') then
+    Result := [LQuery]
+  else if Length(AFinding.Names) = 1 then
+    Result := ['{"tool":"references","arguments":{"symbol":' + JsonStr(
+      AFinding.Name) + ',"limit":30' + LMode + '}}', LQuery]
+  else
+  begin
+    LTargets := '';
+    for var LN in AFinding.Names do
+      LTargets := LTargets + IfThen(LTargets <> '', ',') + JsonStr(LN);
+    Result := ['{"tool":"references","arguments":{"targets":[' + LTargets +
+      '],"limit":20' + LMode + '}}', LQuery];
+  end;
+end;
+
+// The session's server answers the search, from the nearest project directory
+// whose server listens. False: none answered in time - the hook gives its
+// note.
+function AnswerFor(const AFinding: TFinding; const ACwd: string;
+  out AText: string): Boolean;
+var
+  LCalls: TArray<string>;
+  LRequest, LResp: string;
+  LRoot: TJSONValue;
+  LStart: UInt64;
+begin
+  Result := False;
+  AText := '';
+  // A file by its full path: the server answering may be a directory above
+  // the one the name is relative to.
+  var LFinding := AFinding;
+  if (LFinding.FileName <> '') and not TPath.IsPathRooted(LFinding.FileName) then
+    LFinding.FileName := TPath.Combine(ProjectDirOf(ACwd), LFinding.FileName);
+  LCalls := CallsFor(LFinding);
+  LStart := GetTickCount64;
+  for var LDir in ProjectDirsOf(ACwd) do
+  begin
+    var LLeft := Int64(cAskTimeoutMs) - Int64(GetTickCount64 - LStart);
+    if LLeft <= 0 then
+      Exit;
+    LRequest := Format('{"calls":[%s],"timeout_ms":%d,"cwd":%s}', [string.Join(
+      ',', LCalls), LLeft, JsonStr(ACwd)]);
+    if not AskHookServer(LDir, LRequest, LLeft, LResp) then
+      Continue;
+    LRoot := TJSONObject.ParseJSONValue(LResp);
+    try
+      if not (LRoot is TJSONObject) or not TJSONObject(LRoot).GetValue<Boolean>(
+        'ok', False) then
+        Exit;
+      var LAt := TJSONObject(LRoot).GetValue<Integer>('call', 0);
+      var LCall := LCalls[LAt];
+      var LText := TJSONObject(LRoot).GetValue<string>('text', '');
+      if Length(LText) > cAnswerChars then
+      begin
+        var LCut := LText.LastIndexOf(#10, cAnswerChars);
+        if LCut < 0 then
+          LCut := cAnswerChars;
+        LText := LText.Substring(0, LCut).TrimRight + sLineBreak +
+          '... (cut - the whole answer: the call itself)';
+      end;
+      // The call as the agent would write it: `references` {"symbol":"X"}.
+      var LCallObj := TJSONObject.ParseJSONValue(LCall);
+      try
+        AText := Format('pastree index answered this search in its place - ' +
+          '`%s` %s:', [TJSONObject(LCallObj).GetValue<string>('tool'),
+          TJSONObject(LCallObj).GetValue('arguments').ToJSON]) + sLineBreak +
+          LText.TrimRight + sLineBreak + sLineBreak +
+          'The text search anyway (comments, strings)? Repeat the command.';
+      finally
+        LCallObj.Free;
+      end;
+      Exit(True);
+    finally
+      LRoot.Free;
+    end;
+  end;
+end;
+
 procedure Deny(const AReason: string);
 var
   LOut, LSpecific: TJSONObject;
@@ -781,7 +966,7 @@ procedure RunHook;
 var
   LRoot: TJSONValue;
   LObj, LInput: TJSONObject;
-  LTool, LState: string;
+  LTool, LState, LLast, LKey, LCwd, LAnswer: string;
   LFinding: TFinding;
   LFound: Boolean;
   LNoted, LUsed, LNow: Int64;
@@ -797,10 +982,10 @@ begin
       LTool := Str(LObj, 'tool_name');
       LState := StateFile(Str(LObj, 'session_id'), Str(LObj, 'agent_id'));
       LNow := DateTimeToUnix(Now, False);
-      ReadState(LState, LNoted, LUsed);
+      ReadState(LState, LNoted, LUsed, LLast);
       if LTool.StartsWith('mcp__') and ContainsText(LTool, 'pastree') then
       begin
-        WriteState(LState, LNoted, LNow);
+        WriteState(LState, LNoted, LNow, LLast);
         ExitProcess(0);
       end;
       if not (LObj.GetValue('tool_input') is TJSONObject) then
@@ -812,25 +997,41 @@ begin
         LFound := CommandFinding(Str(LInput, 'command'), LFinding)
       else
         LFound := False;
-      if not LFound or (LNow - LNoted < cNoteEverySeconds) or
-         (LNow - LUsed < cKnowsToolsSeconds) or
-         (ProjectDirOf(Str(LObj, 'cwd')) = '') then
+      LCwd := Str(LObj, 'cwd');
+      if not LFound or (ProjectDirOf(LCwd) = '') then
         ExitProcess(0);
+      // The call denied last, again: the agent wants the text.
+      LKey := DenyKey(LTool, LInput.ToJSON);
+      if LKey = LLast then
+      begin
+        WriteState(LState, LNoted, LUsed, '');
+        ExitProcess(0);
+      end;
       // A line read in a directory below the project's (the shell keeps a
       // `cd source` from a call before): the file as the server, which
       // resolves against the project's directory, finds it.
       if (LFinding.FileName <> '') and
          not TPath.IsPathRooted(LFinding.FileName) then
       begin
-        var LProjDir := ProjectDirOf(Str(LObj, 'cwd'));
-        var LFull := TPath.GetFullPath(TPath.Combine(Str(LObj, 'cwd'),
-          LFinding.FileName));
+        var LProjDir := ProjectDirOf(LCwd);
+        var LFull := TPath.GetFullPath(TPath.Combine(LCwd, LFinding.FileName));
         if LFull.StartsWith(LProjDir, True) then
           LFinding.FileName := Copy(LFull, Length(LProjDir) + 1, MaxInt)
         else
           LFinding.FileName := LFull;
       end;
-      WriteState(LState, LNow, LUsed);
+      // The server's answer in the grep's place, whenever it gives one: an
+      // answer is no nag, so neither the 10 minutes nor the 5 hold it back.
+      if AnswerFor(LFinding, LCwd, LAnswer) then
+      begin
+        WriteState(LState, LNoted, LUsed, LKey);
+        Deny(LAnswer);
+        ExitProcess(0);
+      end;
+      if (LNow - LNoted < cNoteEverySeconds) or
+         (LNow - LUsed < cKnowsToolsSeconds) then
+        ExitProcess(0);
+      WriteState(LState, LNow, LUsed, LKey);
       Deny(NoteFor(LFinding));
     finally
       LRoot.Free;

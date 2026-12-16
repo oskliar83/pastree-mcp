@@ -467,6 +467,38 @@ and to `<project>-pastree-mcp.log` beside the project.
    model called it in 10 of 12 - mostly the model, then, the server's text
    since the rest (10.4). The hook stays for an agent that still starts
    with grep: another model, a client other than Claude Code's.
+   On real tasks it did not move the agent much: over a month of the
+   client group's sessions (usage audit 2026-12-11) about 430 of 1,035 greps
+   searched for names, declaration headers or assignments a tool answers;
+   998 of them passed under the 10-minute limit without a note, and after a
+   note the agent made the named call in 27% of the cases and repeated the
+   grep in 30%. So since 0.70.0 the hook answers instead of pointing: the
+   session's server listens on a named pipe for its project's directory
+   (PasMcp.HookPipe), the hook sends it the call that answers the search -
+   `references` of the name, then `find` when that refuses, `source` for a
+   sed - and denies the grep with the answer, every time, with no limit; an
+   answer is no nag. The request goes through the executor's queue like the
+   agent's own calls (the index has one reader), only reading tools are
+   served, a server answers only for a session in its project's directory
+   or one its own units lie in or below (the hook asks every project
+   directory up from the session's, and a fixture inside the repository is
+   not the repository's server's), and a request not started within the
+   hook's 4 seconds is dropped
+   - the hook then gives the note under the old limits. A search that finds
+   no declaration is not an answer there: the grep may find the name in text
+   the index does not hold, and after `references` finds no declaration
+   `find` is not tried. A call still running when the hook stops waiting is
+   cancelled as notifications/cancelled cancels one, so it holds the agent's
+   next call as little as the query lets it. Replayed on the client group
+   (0.70.0, light, one server, the month's 1,079 greps and sed reads of
+   its sessions, each as a new session): 470 answered - `find` 211,
+   `source` 145, `references` 114 - in 0.38 s at the median and 2.1 s at
+   p90, 1,690 characters at the median and none cut; 90 got the note, 58 of
+   them after the whole 4 seconds - patterns of common words (`Refresh|
+   Changed|OnChange`, `ViewOnly|ReadOnly`) and searches in a library's
+   directory, whose `references` or `find` takes 5-14 s; 519 are not a
+   name search and pass in 15 ms. Open: whether the agent reads the answer
+   or repeats the grep - to be seen in real sessions.
 3. **Tool descriptions.** They are what the model decides by; wording them is
    empirical. Adjust after watching real sessions.
 4. **Re-demotion.** Library units hydrated by queries stay hydrated until the
