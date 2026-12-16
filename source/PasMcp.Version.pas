@@ -16,7 +16,11 @@ unit PasMcp.Version;
 interface
 
 const
-  PasTreeMcpVersion = '0.69.0';
+  PasTreeMcpVersion = '0.69.1';
+  // 0.256.10: FindReferences lists a descendant's bare `inherited` running a
+  // method (an Implicit hit, IsBareInheritedHit) and a parameter's uses from
+  // either header that declares it - an older PasTree answers `references`
+  // of a parameter asked at the class's declaration with no uses at all.
   // 0.228.1: the index's hints and warnings (ReportOptions, 0.218.0 -
   // 0.226.6; TPasDProj.WarnSwitches and CodePage - a compile error without
   // them). 0.226.7: a module run over text-demoted units, which every edit
@@ -105,7 +109,7 @@ const
   // overload (0.121.0). An older PasTree has no workspace (a compile error)
   // or a workspace whose demand misses a family (a silent light gap).
   // 0.117.1 before: light mode, promotion, LintPromotions (0.31.0).
-  cMinPasTreeVersion = '0.228.1';
+  cMinPasTreeVersion = '0.256.10';
 
 // 'pastree-mcp 0.1.0 (PasTree 0.50.1), built 2026-09-25 15:00' - the first
 // line of every log.

@@ -1109,6 +1109,28 @@ begin
   AWs.QueryDone(AA);
 end;
 
+// A descendant's bare `inherited` that runs the method: since PasTree
+// 0.256.10 FindReferences lists it as an Implicit hit on the keyword, its
+// IndexNode the `inherited` node (or a node of the body) - not the nkIndex
+// of `L[I]` that Implicit meant before. A caller of RefUse or RefAccess on
+// that node reads a value handed on: the callers walk took it for "not a
+// call" and its own row (BareInheritedCalls) was then a duplicate.
+function IsBareInheritedHit(AA: TMcpAnalysis; const AHit: TPasRefHit): Boolean;
+var
+  LMid: Integer;
+  LM: TPasSemaModel;
+begin
+  if not AHit.Implicit then
+    Exit(False);
+  LMid := AA.Nav.ModelIdOf(AHit.FilePath);
+  if LMid < 0 then
+    Exit(False);
+  LM := AA.Proj.Model(LMid);
+  Result := (AHit.IndexNode < 0) or
+    (AHit.IndexNode >= Length(LM.Tree.Nodes)) or
+    (LM.Tree.Nodes[AHit.IndexNode].Kind <> nkIndex);
+end;
+
 // The references of every symbol of ASyms in one pass (callers' family
 // batch).
 procedure QRefsOfAll(AWs: TMcpWorkspace; AA: TMcpAnalysis;
@@ -5511,11 +5533,17 @@ const
   cAccessTags: array[TRefAccess] of string = ('', 'read', 'write', 'var',
     'out', 'addr');
 
+  // The row of a declaration that repeats the name (a parameter's other
+  // header): no access of any kind.
+  cDeclarationTag = 'declaration';
+
 // A row's access: its tag, a code row untagged is a read, a form line sets.
 function RowAccess(const AH: THit): TRefAccess;
 begin
   if AH.Form then
     Exit(raWrite);
+  if AH.Tag = cDeclarationTag then
+    Exit(raNone);
   for var LK := raWrite to High(TRefAccess) do
     if AH.Tag = cAccessTags[LK] then
       Exit(LK);
@@ -5605,7 +5633,8 @@ var
   // The access tag of a use of a valued symbol - '' for a read.
   function AccessTag(AA: TMcpAnalysis; const AH: TPasRefHit): string;
   var
-    LMid, LNode: Integer;
+    LMid, LNode, LDMid, LDSym: Integer;
+    LDName: string;
   begin
     Result := '';
     LMid := AA.Nav.ModelIdOf(AH.FilePath);
@@ -5619,6 +5648,13 @@ var
       Exit;
     if IsPropertyDeclName(AA.Proj.Model(LMid), LNode) then
       Exit;
+    // A parameter's other header - the class's declaration of a method
+    // asked at its implementation, or back (PasTree 0.256.10: one name
+    // across the headers that repeat it). It declares, reads nothing.
+    if not AH.Implicit and AA.Nav.SymbolAt(LMid, AH.Line, AH.Col, LDMid,
+       LDSym, LDName) and (LDMid = LMid) and
+       (AA.Proj.Model(LMid).Symbols[LDSym].DeclNode = LNode) then
+      Exit(cDeclarationTag);
     Result := cAccessTags[RefAccess(AA, AA.Proj.Model(LMid), LMid, LNode)];
     if Result = 'read' then
       Result := '';
@@ -5674,7 +5710,16 @@ begin
           begin
             var LBefore := LSet.Count;
             for var LH in QRefs(AWs, LA, LId.Mid, LId.Sym) do
-              if LValued then
+              if IsBareInheritedHit(LA, LH) then
+              begin
+                // A call with no name written: no [X[I]] row, and a rename
+                // leaves it as it is.
+                var LBare := LH;
+                LBare.Implicit := False;
+                LSet.Add(LBare, IfThen(LTag <> '', LTag + ', ', '') +
+                  'bare inherited');
+              end
+              else if LValued then
                 LSet.Add(LH, AccessTag(LA, LH))
               else
                 LSet.Add(LH, LTag);
@@ -9995,6 +10040,9 @@ begin
       LHits := QRefs(FWs, AA, LS.Mid, LS.Sym);
     for var LH in LHits do
     begin
+      // Its row is SearchBareInherited's, which knows what it runs.
+      if IsBareInheritedHit(AA, LH) then
+        Continue;
       LM := nil;
       LMid := AA.Nav.ModelIdOf(LH.FilePath);
       // `L[I]` through a default array property writes no name to find at
@@ -10565,6 +10613,8 @@ begin
       Inc(LIdx);
       for var LH in QRefs(FWs, AA, LS.Mid, LS.Sym) do
       begin
+        if IsBareInheritedHit(AA, LH) then
+          Continue;
         LCaller := '';
         LNote := '';
         LMid := AA.Nav.ModelIdOf(LH.FilePath);

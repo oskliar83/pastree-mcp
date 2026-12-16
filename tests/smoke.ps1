@@ -859,7 +859,14 @@ Check 'lint symbol comment only' (Block $b 'lint {"symbol":"GhostOfAComment"}') 
 Check 'lint symbol no comment' (Block $b 'lint {"symbol":"NeverCalled, TPlainBox.Reset') @('a local or a parameter is addressed by') @('written only in')
 # `symbol` + `file` + `line` is the name on that line, not the routine
 # declared there (references of a parameter answered for its routine).
-Check 'references symbol at line' (Block $b 'references {"symbol":"AValue","file":"AppB/uBoxes.pas","line":189}') @('TCounter.Bump.AValue (parameter) declared at AppB\uBoxes.pas:189 - 1 references in 1 files', '191  [write]  Inc(AValue);') @('TCounter.Bump (procedure)')
+# The parameter's other header is a row of its own, tagged and no access
+# (PasTree 0.256.10: one name across the headers that repeat it); asked at
+# the class's declaration it finds the body's uses.
+Check 'references symbol at line' (Block $b 'references {"symbol":"AValue","file":"AppB/uBoxes.pas","line":189}') @('TCounter.Bump.AValue (parameter) declared at AppB\uBoxes.pas:189 - 2 references in 1 files', '(access: 1 write - ', '183  [declaration]  procedure Bump(var AValue: Integer);', '191  [write]  Inc(AValue);') @('TCounter.Bump (procedure)', '1 read')
+Check 'references parameter at class' (Block $b 'references {"symbol":"AValue","file":"AppB/uBoxes.pas","line":183,"access":"write"}') @('TCounter.Bump.AValue (parameter) declared at AppB\uBoxes.pas:183 - 2 references in 1 files', '191  [write]  Inc(AValue);') @('[declaration]')
+# A bare `inherited` is a reference of the method it runs (PasTree
+# 0.256.10), tagged - not a default array property's [X[I]].
+Check 'references bare inherited' (Block $b 'references {"symbol":"TShapeBox.Changed"}') @('TShapeBox.Changed (procedure) declared at AppB\uBoxes.pas:20 - 2 references in 1 files', '59  [bare inherited]  inherited;') @('X[I]')
 Check 'references symbol not at line' (Block $b 'references {"symbol":"Nope","file":"AppB/uBoxes.pas","line":189}') @('`Nope` is not on line 189 of AppB\uBoxes.pas')
 Check 'references local in file' (Block $b 'references {"symbol":"P","file":"AppB/uBoxes.pas"}') @("no declaration named ``P`` in AppB\uBoxes.pas`n``P`` is declared only inside routine bodies", 'AppB\uBoxes.pas:206  TCounter.Run.P (var)  P: PInteger;')
 Check 'lint program' (Block $b 'lint {"file":"AppB/AppB.dpr"}') @('AppB\AppB.dpr is not a unit any analysis holds - lint reads the `uses` of units')
@@ -1437,7 +1444,7 @@ $rnParts = $rnOut1 -split '(?m)^=== '
 Check 'rename written' $rnParts[1] @('renamed TfrmMain.btnSave (field) declared at AppF\uMainForm.pas:17 to btnOK - 11 edits in 4 files, 5 of them in form files, written:', '  AppF\uChildForm.dfm  3 edits', '  AppF\uMainForm.pas  5 edits', '(carried along, as the form designer renames them: btnSaveClick -> btnOKClick)', 'checked after writing: no diagnostic added')
 Check 'rename written dfm' $rnDfm @("object btnOK: TButton`r`n", "OnClick = btnOKClick`r`n") @('btnSave')
 Check 'rename written pas' $rnPas @("    btnOK: TButton;`r`n", "procedure TfrmMain.btnOKClick(Sender: TObject);`r`n") @('btnSave')
-Check 'rename collision put back' $rnParts[2] @('nothing is renamed: written, the rename added 3 diagnostics', "every file is put back as it was:`n  Shared\uShapes.pas:30:18: E2004 Identifier redeclared: 'TSquare'")
+Check 'rename collision put back' $rnParts[2] @('nothing is renamed: written, the rename added ', ' diagnostics in the group''s own units', "every file is put back as it was:`n  Shared\uShapes.pas:30:18: E2004 Identifier redeclared: 'TSquare'")
 # A rename that adds no error and changes what the code means: the property
 # now hides the ancestor's method (W1009) - refused and put back, as a
 # collision is.

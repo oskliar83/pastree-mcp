@@ -390,6 +390,8 @@ lint {"symbol":"P, AValue","file":"AppB/uBoxes.pas","line":206}
 lint {"symbol":"Recur, Ghost, NeverCalled, RecurCaller"}
 lint {"symbol":"GhostOfAComment"}
 references {"symbol":"AValue","file":"AppB/uBoxes.pas","line":189}
+references {"symbol":"AValue","file":"AppB/uBoxes.pas","line":183,"access":"write"}
+references {"symbol":"TShapeBox.Changed"}
 references {"symbol":"Nope","file":"AppB/uBoxes.pas","line":189}
 references {"symbol":"P","file":"AppB/uBoxes.pas"}
 lint {"file":"AppB/AppB.dpr"}
