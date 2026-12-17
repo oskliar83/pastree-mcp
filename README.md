@@ -254,7 +254,9 @@ not done, no declaration of the name - the grep is denied once with a note
 naming the call that answers it instead, at most one note per 10 minutes and
 none within 5 minutes of a pastree call. Either way the same command run
 again goes through: a search for a comment or a string is the agent's to
-make. About 15 ms a call without a server, 0.3 s to a few seconds with one;
+make. A command that does anything but read - an edit, a redirection into a
+file, `sed -i`, a git that changes the tree - is never denied: a denial
+stops all of it, the answer stands in for the search alone. About 15 ms a call without a server, 0.3 s to a few seconds with one;
 the hook reads no project and writes no log (the server logs each request:
 `grep hook: answered by call 0`), only a small state file per agent under
 `%TEMP%\pastree-mcp\hook` - the session's, and each subagent's of its own

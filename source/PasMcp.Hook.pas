@@ -601,6 +601,81 @@ begin
   until False;
 end;
 
+// A segment that only reads: a search, a read, a filter of the pipe, a `cd`
+// or a variable set. Denying a command denies all of it, and the answer
+// stands in for the search alone: `perl -pi ... && sed -n 17,26p X.pas &&
+// git add X.pas` answered by the lines of X.pas ran neither the edit nor the
+// add, and the answer showed the file as it was before them (2026-12-16).
+// A redirection into a file writes, whatever the command.
+function ReadsOnly(const ASeg: TArray<string>): Boolean;
+const
+  cReaders: array[0..52] of string = ('cd', 'pushd', 'popd', 'Set-Location',
+    'sl', 'chdir', 'echo', 'printf', 'head', 'tail', 'wc', 'sort', 'uniq',
+    'cut', 'tr', 'nl', 'cat', 'less', 'more', 'column', 'awk', 'gawk', 'grep',
+    'egrep', 'fgrep', 'rg', 'findstr', 'Select-String', 'sls', 'ls', 'dir',
+    'gci', 'Get-ChildItem', 'Get-Item', 'gi', 'Get-Content', 'gc', 'type',
+    'Select-Object', 'select', 'Where-Object', 'where', '?', 'Measure-Object',
+    'measure', 'Out-String', 'Write-Output', 'Write-Host', 'pwd', 'true',
+    'basename', 'dirname', 'find');
+  cGitReaders: array[0..7] of string = ('grep', 'log', 'show', 'diff',
+    'status', 'blame', 'ls-files', 'rev-parse');
+var
+  LI: Integer;
+  LTool: string;
+begin
+  for LI := 0 to High(ASeg) do
+  begin
+    var LRedir := TRegEx.Match(ASeg[LI], '^\d*>>?(.*)$');
+    if LRedir.Success then
+    begin
+      var LTarget := LRedir.Groups[1].Value;
+      if (LTarget = '') and (LI < High(ASeg)) then
+        LTarget := ASeg[LI + 1];
+      if not (MatchText(LTarget, ['/dev/null', '$null', 'nul']) or
+        LTarget.StartsWith('&')) then
+        Exit(False);
+    end;
+  end;
+  LI := 0;
+  // `X=1 cmd`, `$X = cmd`: the command after the assignment.
+  while (LI <= High(ASeg)) and TRegEx.IsMatch(ASeg[LI], '^[A-Za-z_]\w*=') do
+    Inc(LI);
+  if (LI + 1 <= High(ASeg)) and ASeg[LI].StartsWith('$') and
+     (ASeg[LI + 1] = '=') then
+  begin
+    if LI + 2 > High(ASeg) then
+      Exit(True);
+    // `$R = "C:/x"`: a value, no command.
+    if (LI + 2 = High(ASeg)) and not TRegEx.IsMatch(ASeg[LI + 2],
+       '^[A-Za-z][\w-]*$') then
+      Exit(True);
+    Inc(LI, 2);
+  end;
+  if LI > High(ASeg) then
+    Exit(True);
+  LTool := Copy(ASeg[LI], LastDelimiter('/\', ASeg[LI]) + 1, MaxInt);
+  if SameText(ExtractFileExt(LTool), '.exe') then
+    LTool := ChangeFileExt(LTool, '');
+  if SameText(LTool, 'xargs') then
+  begin
+    Inc(LI);
+    while (LI <= High(ASeg)) and ASeg[LI].StartsWith('-') do
+      Inc(LI);
+    Exit(ReadsOnly(Copy(ASeg, LI, MaxInt)));
+  end;
+  if SameText(LTool, 'git') then
+    Exit((LI < High(ASeg)) and MatchText(ASeg[LI + 1], cGitReaders));
+  if not MatchText(LTool, cReaders) and not SameText(LTool, 'sed') then
+    Exit(False);
+  Result := True;
+  for var LJ := LI + 1 to High(ASeg) do
+    if (SameText(LTool, 'sed') and (ASeg[LJ].StartsWith('-i') or
+       ASeg[LJ].StartsWith('--in-place'))) or
+       (SameText(LTool, 'find') and MatchText(ASeg[LJ], ['-exec', '-execdir',
+       '-delete', '-ok', '-fprint'])) then
+      Exit(False);
+end;
+
 // The segments one by one. A `cd` (`pushd`, `Set-Location`) and a variable
 // set (`R="C:/..."`, `$R = "..."`) are kept for the segments after them: the
 // note names the file a `sed -n` reads, and in the usage audit of 2026-11-12
@@ -613,7 +688,11 @@ var
   LDir, LPath: string;
   LVars: TDictionary<string, string>;
   LAssign: TMatch;
+  LFound: Boolean;
+  LSegFinding: TFinding;
 begin
+  LFound := False;
+  AFinding := Default(TFinding);
   LWords := ShellWords(ACommand) + [';'];
   LSeg := nil;
   LPipeIn := False;
@@ -623,7 +702,11 @@ begin
     for var LW in LWords do
       if (LW = '|') or (LW = ';') then
       begin
-        if (Length(LSeg) = 2) and MatchText(LSeg[0], ['cd', 'pushd',
+        if not ReadsOnly(LSeg) then
+          Exit(False);
+        if LFound then
+          // the finding is made; the rest is only checked
+        else if (Length(LSeg) = 2) and MatchText(LSeg[0], ['cd', 'pushd',
           'Set-Location', 'sl', 'chdir']) then
         begin
           LPath := LSeg[1];
@@ -641,17 +724,20 @@ begin
           if LAssign.Success then
             LVars.AddOrSetValue(LAssign.Groups[1].Value, LAssign.Groups[2].Value);
         end;
-        if SegmentFinding(LSeg, ACommand, LPipeIn, AFinding) then
+        if not LFound and SegmentFinding(LSeg, ACommand, LPipeIn,
+           LSegFinding) then
         begin
-          if AFinding.FileName = '' then
-            Exit(True);
           // A line read: the file as the server will look for it.
-          LPath := AFinding.FileName;
-          if (LDir <> '?') and ExpandVars(LPath, LVars) then
+          LPath := LSegFinding.FileName;
+          if LPath = '' then
+            LFound := True
+          else if (LDir <> '?') and ExpandVars(LPath, LVars) then
           begin
-            AFinding.FileName := PathFrom(LDir, LPath);
-            Exit(True);
+            LSegFinding.FileName := PathFrom(LDir, LPath);
+            LFound := True;
           end;
+          if LFound then
+            AFinding := LSegFinding;
         end;
         LPipeIn := (LW = '|') and not ListsFiles(LSeg);
         LSeg := nil;
@@ -661,7 +747,7 @@ begin
   finally
     LVars.Free;
   end;
-  Result := False;
+  Result := LFound;
 end;
 
 // The directory of a Delphi project in ADir or a directory above it, up to

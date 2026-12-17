@@ -2133,6 +2133,16 @@ Check 'hook sed variable' (Hook 'p' 'Bash' '{"command":"R=\"C:/lib/rtl\"; sed -n
 Check 'hook sed git bash path' (Hook 'q' 'Bash' '{"command":"cd /c/Repos/x; sed -n 10,20p src/uA.pas"}') @($deny, '`source` {"file":"C:/Repos/x/src/uA.pas","lines":"10-20"}')
 Check 'hook sed below the project' (Hook 's' 'Bash' '{"command":"sed -n 10,20p uShapes.pas"}' (Join-Path $fixture 'Shared')) @($deny, '`source` {"file":"Shared/uShapes.pas","lines":"10-20"}')
 Check 'hook sed unknown variable' (Hook 'r' 'Bash' '{"command":"sed -n 10,20p \"$S/System.pas\""}') @() @($deny)
+# Denying a command denies all of it: a search in a command that also
+# writes - an edit, a redirection into a file, `sed -i`, `find -delete`, a
+# git that changes the tree - goes through; filters and
+# redirections to nowhere still read.
+Check 'hook compound with an edit' (Hook 'za' 'Bash' '{"command":"perl -pi -e s/a/b/ source/uShapes.pas && sed -n 10,20p source/uShapes.pas && git add source/uShapes.pas"}') @() @($deny)
+Check 'hook compound redirect' (Hook 'zb' 'Bash' '{"command":"grep -rn SaveToFile source/ > found.txt"}') @() @($deny)
+Check 'hook compound sed -i' (Hook 'zc' 'Bash' '{"command":"sed -i s/x/y/ source/uShapes.pas; sed -n 1,2p source/uShapes.pas"}') @() @($deny)
+Check 'hook compound git commit' (Hook 'zd' 'Bash' '{"command":"grep -rn SaveToFile source/; git commit -m x"}') @() @($deny)
+Check 'hook compound reads' (Hook 'ze' 'Bash' '{"command":"cd src && grep -rn SaveToFile source/ 2>/dev/null | sort | head -5; git status"}') @($deny, '`SaveToFile`')
+Check 'hook compound powershell' (Hook 'zg' 'PowerShell' '{"command":"$r = \"C:/x\"; Get-ChildItem -Recurse -Include *.pas | Select-String -Pattern LoadFromStream | Select-Object -First 5"}') @($deny, '`LoadFromStream`')
 Check 'hook sed script' (Hook 'l' 'Bash' '{"command":"sed -n ''10,20p;/TCircle/p'' source/uShapes.pas"}') @() @($deny)
 # A search with no file reads the pipe - a build's output, not Pascal
 # sources, though the command names a .dpr (0.46.1).

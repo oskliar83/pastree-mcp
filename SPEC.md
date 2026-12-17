@@ -489,7 +489,10 @@ and to `<project>-pastree-mcp.log` beside the project.
    the index does not hold, and after `references` finds no declaration
    `find` is not tried. A call still running when the hook stops waiting is
    cancelled as notifications/cancelled cancels one, so it holds the agent's
-   next call as little as the query lets it. Replayed on the client group
+   next call as little as the query lets it. A shell command is answered or noted only when
+   every part of it reads (0.70.1): `perl -pi ... && sed -n 17,26p X.pas &&
+   git add X.pas` was denied whole, the edit and the add not run, and the
+   answer showed the file as it was before the edit. Replayed on the client group
    (0.70.0, light, one server, the month's 1,079 greps and sed reads of
    its sessions, each as a new session): 470 answered - `find` 211,
    `source` 145, `references` 114 - in 0.38 s at the median and 2.1 s at
