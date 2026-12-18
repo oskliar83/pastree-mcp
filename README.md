@@ -256,7 +256,10 @@ none within 5 minutes of a pastree call. Either way the same command run
 again goes through: a search for a comment or a string is the agent's to
 make. A command that does anything but read - an edit, a redirection into a
 file, `sed -i`, a git that changes the tree - is never denied: a denial
-stops all of it, the answer stands in for the search alone. About 15 ms a call without a server, 0.3 s to a few seconds with one;
+stops all of it, the answer stands in for the search alone. Nor is a
+search of another directory tree - a Grep `path`, a grep's paths or a `cd`
+before it outside the outermost project directory up from the session's (a
+library's sources, another repository): the session's index does not hold it. About 15 ms a call without a server, 0.3 s to a few seconds with one;
 the hook reads no project and writes no log (the server logs each request:
 `grep hook: answered by call 0`), only a small state file per agent under
 `%TEMP%\pastree-mcp\hook` - the session's, and each subagent's of its own

@@ -408,7 +408,12 @@ Check 'descendants' (Block $b 'related {"relation":"descendants"') @('  11  TBig
 # A class-reference type means the class it refers to, and says so.
 Check 'descendants metaclass' (Block $b 'related {"relation":"descendants", "symbol":"TShapeBoxClass"}') @('descendants of TShapeBox (AppB\uBoxes.pas:13): 1', '(TShapeBoxClass is `class of TShapeBox` - the answer is for TShapeBox)', '26  TBigBox')
 # A declaration row whose [tag] names its type gets no heading.
-Check 'overrides' (Block $b 'related {"relation":"overrides"') @('[TShape introduces]', '26  [TCircle override]  function Area', "  35  [TSquare override]`n", '[TBigCircle override]', "Shared\uShapes.pas`n  17  [TShape introduces]")
+# Rows of the same text on other lines each show it - a tagged row showed its
+# tag alone after any row reading the same, where only one on the same line
+# should (`27  [write]` after the property's read): the client group's
+# `references` listed 20 descendants' `[bare inherited]` rows, one with
+# `inherited;`.
+Check 'overrides' (Block $b 'related {"relation":"overrides"') @('[TShape introduces]', '26  [TCircle override]  function Area', "  35  [TSquare override]  function Area: Double; override;`n", '[TBigCircle override]', "Shared\uShapes.pas`n  17  [TShape introduces]")
 Check 'implementors' (Block $b 'related {"relation":"implementations", "symbol":"IShape"}') @('[TShape]')
 Check 'implementations' (Block $b 'related {"relation":"implementations", "symbol":"IShape.Area"}') @('[TShape implements]')
 Check 'assignments' (Block $b 'related {"relation":"assignments"') @("  TCircle.Create`n    50  FRadius := ARadius;")
@@ -451,7 +456,7 @@ Check 'callers ancestor form' (Block $b 'callers {"symbol":"TfrmChild.FormCreate
 # write to a field calls nothing.
 Check 'callees' (Block $b 'callees {"symbol":"RunA"}') @('callees of RunA (AppA\uAppA.pas:15-26) - 4 calls reaching 7 routines', "  TShape`n    17  [at 22]  function Area: Double; virtual; abstract;", "  TCircle`n    25  [at 19]  constructor Create(ARadius: Double);`n    26  [at 22 via TShape.Area]  function Area: Double; override;", "AppB\uAppB.pas`n  TBigCircle`n    13  [at 22 via TShape.Area]", '[at 24]  procedure FreeAndNil(', '(built-ins called: Writeln)') @('property Radius', 'library routine')
 # An interface call: every method implementing it, overrides included.
-Check 'callees interface' (Block $b 'callees {"symbol":"TotalArea"}') @('1 call reaching 5 routines', "  IShape`n    12  [at 75]  function Area: Double;", '17  [at 75 via IShape.Area]', '26  [at 75 via IShape.Area]', '35  [at 75 via IShape.Area]', "  TBigCircle`n    13  [at 75 via IShape.Area]")
+Check 'callees interface' (Block $b 'callees {"symbol":"TotalArea"}') @('1 call reaching 5 routines', "  IShape`n    12  [at 75]  function Area: Double;", '17  [at 75 via IShape.Area]', '26  [at 75 via IShape.Area]', '35  [at 75 via IShape.Area]  function Area: Double; override;', "  TBigCircle`n    13  [at 75 via IShape.Area]  function Area: Double; override;")
 # Through a property to its getter and setter; then what the setter calls: a
 # handler handed on, a virtual method and the override the class may run.
 Check 'callees depth' (Block $b 'callees {"symbol":"TShapeBox.BoxClick", "depth":2}') @('2 calls reaching 2 routines; depth 2: 1 call reaching 3', '17  [at 53 via TShapeBox.Item]  function GetItem: TObject;', '18  [at 54 via TShapeBox.Item]  procedure SetItem(AValue: TObject);', 'depth 2 - what those call:', '20  [TShapeBox.SetItem at 44]  procedure Changed; virtual;', '22  [TShapeBox.SetItem at 43, not a call]', '28  [TShapeBox.SetItem at 44 via TShapeBox.Changed]', 'calling nothing: TShapeBox.GetItem')
@@ -1335,6 +1340,11 @@ try {
     [IO.File]::AppendAllText($colors, "`r`n// not yet`r`n")
     $gitMixed = Run-GitCompile 'compile {"base":"origin/release/1"}'
     $gitBadBase = Run-GitCompile 'compile {"base":"no-such-branch"}'
+    # A form changed with its unit: git lists X.dfm before X.pas, and the
+    # unit is one file changed, not two.
+    [IO.File]::AppendAllText((Join-Path $gitCopy 'AppF\uMainForm.dfm'), "`r`n")
+    [IO.File]::AppendAllText((Join-Path $gitCopy 'AppF\uMainForm.pas'), "`r`n// the form`r`n")
+    $gitForm = Run-GitCompile 'compile {"base":"origin/release/1"}'
 }
 finally {
     Remove-Item -Recurse -Force $gitCopy, ($gitCopy + '-build'), ($gitCopy + '-origin') -ErrorAction SilentlyContinue
@@ -1345,6 +1355,7 @@ Check 'compile git not committed' $gitDirty @('compile AppB (Win32): built in', 
 Check 'compile git default base' $gitDefault @('compile - 2 members, those compiling the 2 files changed (git: 2 in the 22 commits since the branch left origin/main, more than 20: if the branch left another branch, pass that as `base`): AppA\uAppA.pas, Shared\uShapes.pas')
 Check 'compile git base' $gitBase @('compile - 2 members, those compiling the 1 file changed (git: 1 in the 1 commit since the branch left origin/release/1): Shared\uShapes.pas', 'AppA (Win32 Debug): built in', 'AppB (Win32): built in') @('AppF (', 'uAppA.pas', 'more than')
 Check 'compile git mixed' $gitMixed @('those compiling the 2 files changed (git: 1 not committed, 1 in the 1 commit since the branch left origin/release/1): AppB\uColors.pas, Shared\uShapes.pas') @('uAppA.pas')
+Check 'compile git form and unit' $gitForm @('those compiling the 3 files changed (git: 3 not committed, 1 in the 1 commit since the branch left origin/release/1): AppB\uColors.pas, AppF\uMainForm.pas, Shared\uShapes.pas')
 Check 'compile git bad base' $gitBadBase @('git knows no branch or commit `no-such-branch` to diff against')
 
 # ---- format with apply: a copy, written back --------------------------------------
@@ -2105,7 +2116,20 @@ Check 'hook bash piped' (Hook 'd' 'Bash' '{"command":"git log --oneline | grep S
 # .bat files searched by name and glob; a path through object-pascal-tree in
 # another segment is not a Pascal extension (`-pascal-` matched `pascal`).
 Check 'hook other files, pascal in a path' (Hook 'x' 'Bash' '{"command":"grep -n -i \"Smoke\\|rad-studio\" build.bat scripts/*.bat; grep -o x /c/Repos/object-pascal-tree/tests/SemaNavSmoke.dproj"}') @() @($deny)
-Check 'hook pascal in a path, recursive' (Hook 'y' 'Bash' '{"command":"grep -rn SaveToFile /c/Repos/object-pascal-tree/source"}') @($deny, '`SaveToFile`')
+Check 'hook pascal in a path, recursive' (Hook 'y' 'Bash' '{"command":"grep -rn SaveToFile source/object-pascal-tree"}') @($deny, '`SaveToFile`')
+# A search of another directory tree - a library's, another repository - is
+# not the session's index's to answer: `Grep AES|WinZip` in another repository
+# was answered by the client group's references (the run of 2026-12-18). A
+# directory of the project - the outermost one up from the session's - still
+# is, and so is a line read of any file (`source` reads it).
+Check 'hook grep other tree' (Hook 'zh' 'Grep' '{"pattern":"TCircle","path":"C:/Repos/otherlib"}') @() @($deny)
+Check 'hook bash other tree' (Hook 'zi' 'Bash' '{"command":"grep -rn SaveToFile /c/Repos/object-pascal-tree/source"}') @() @($deny)
+Check 'hook bash cd other tree' (Hook 'zj' 'Bash' '{"command":"cd /c/Repos/otherlib && grep -rlIi -E \"SaveToFile\" Abbrevia"}') @() @($deny)
+Check 'hook grep project dir' (Hook 'zl' 'Grep' '{"pattern":"TCircle","path":"Shared"}') @($deny, '`TCircle`')
+Check 'hook grep project glob' (Hook 'zm' 'Bash' '{"command":"grep -n TCircle Shared/*.pas"}') @($deny, '`TCircle`')
+# A redirection is no path searched: a named file with `2>/dev/null` is
+# still a read of it.
+Check 'hook named file redirected' (Hook 'zn' 'Bash' '{"command":"grep -n TCircle Shared/uShapes.pas 2>/dev/null"}') @() @($deny)
 Check 'hook bash other include' (Hook 'd''Bash' '{"command":"grep -rn SaveToFile --include=*.md ."}') @() @($deny)
 Check 'hook sed lines' (Hook 'd' 'Bash' '{"command":"sed -n 120,160p source/uShapes.pas"}') @($deny, '`source` {"file":"source/uShapes.pas","lines":"120-160"}')
 # A search in files named one by one is a read of what the agent found

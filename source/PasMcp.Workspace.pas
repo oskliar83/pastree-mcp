@@ -251,12 +251,17 @@ type
     FCallEager: Boolean;
     FEscalationPercent: Integer;
     FChangePending: Boolean;
-    // UnindexedSources' answer, kept for the rest of the call: `references`
-    // with 8 targets listed the files outside the index 8 times (`git
-    // ls-files` and every model's file names each time). Dropped when a
-    // call starts and whenever the analysis changes (ForgetUnindexed).
+    // UnindexedSources' answer, kept: `references` with 8 targets listed the
+    // files outside the index 8 times (`git ls-files` and every model's file
+    // names each time), and every `references`, `callers` and `impact` paid
+    // the listing once - 170-260 ms of a 400-500 ms call on the client group
+    // (the run of 2026-12-18). Dropped whenever a file of the index changed
+    // or the analysis did (ForgetUnindexed), and by a call starting
+    // UNINDEXED_KEEP_MS after it was made: a unit written outside the index
+    // meanwhile - a new test - is named within that.
     FUnindexed: TArray<string>;
     FUnindexedCut, FUnindexedKept: Boolean;
+    FUnindexedAt: UInt64;
     FPlatformOverride: string;
     FConfig: string;
     FPolicy: TMcpGroupPolicy;
@@ -445,6 +450,9 @@ type
     // declaration matches" alone does not say that the name may be declared
     // in one. ACut: the walk ran out of time and listed only part of them.
     function UnindexedSources(out ACut: Boolean): TArray<string>;
+    // UnindexedSources' answer is kept - made after the analysis last
+    // changed, so a light analysis's closure was loaded for it.
+    function UnindexedKept: Boolean;
     // APath relative to Root when it lies under it, else APath unchanged.
     function RelPath(const APath: string): string;
     // AFile as the user wrote it (relative to Root, or absolute) -> full path.
@@ -481,6 +489,9 @@ const
   // settings a bare .dpr takes. A file an agent can write: it is read again
   // on the call after it changes, where --also needs a new session.
   ALSO_FILE_NAME = 'pastree-mcp.json';
+  // How long the list of the sources outside the index is kept when no file
+  // of the index changes (TMcpWorkspace.UnindexedSources).
+  UNINDEXED_KEEP_MS = 30000;
 
 // The project files APattern names, relative to ABaseDir or absolute: a path,
 // or a wildcard in its file name (tests\*.dpr), sorted. Nil when none.
@@ -1177,6 +1188,7 @@ begin
     FUnindexed := Result;
     FUnindexedCut := LCut;
     FUnindexedKept := True;
+    FUnindexedAt := GetTickCount64;
   finally
     LList.Free;
     LDone.Free;
@@ -2089,6 +2101,11 @@ begin
   AAnalysis.WS.Options := LOpt;
 end;
 
+function TMcpWorkspace.UnindexedKept: Boolean;
+begin
+  Result := FUnindexedKept;
+end;
+
 procedure TMcpWorkspace.ForgetUnindexed;
 begin
   FUnindexed := nil;
@@ -2126,7 +2143,8 @@ begin
   FCallCancelled := ACancelled;
   FCallPartial := False;
   FCallEager := False;
-  ForgetUnindexed;
+  if GetTickCount64 - FUnindexedAt > UNINDEXED_KEEP_MS then
+    ForgetUnindexed;
   for var LA in FAnalyses do
     if LA.WS <> nil then
       ApplyQueryOptions(LA);
@@ -2533,8 +2551,6 @@ var
   LRunProj: TPasSemaProject;
 begin
   AReport := '';
-  // A file re-read may name others (a `uses` entry, an include).
-  ForgetUnindexed;
   if (FLoadError <> '') or (FAnalyses.Count = 0) then
     Exit;
   LConfig := ChangedConfigFiles;
@@ -2591,6 +2607,8 @@ begin
           LChanged.Add(LA.Paths[LPair.Key]);
       if (LGone.Count = 0) and (LChanged.Count = 0) then
         Continue;
+      // A file re-read may name others (a `uses` entry, an include).
+      ForgetUnindexed;
       for var LFile in LChanged do
       begin
         if not FChangedSeen.ContainsKey(LowerCase(LFile)) then

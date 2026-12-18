@@ -492,7 +492,14 @@ and to `<project>-pastree-mcp.log` beside the project.
    next call as little as the query lets it. A shell command is answered or noted only when
    every part of it reads (0.70.1): `perl -pi ... && sed -n 17,26p X.pas &&
    git add X.pas` was denied whole, the edit and the add not run, and the
-   answer showed the file as it was before the edit. Replayed on the client group
+   answer showed the file as it was before the edit. Nor is a search of
+   another directory tree (0.70.3): `Grep AES|WinZip` with `path` a library
+   directory, or `cd` into another repository and a grep there, was answered from the
+   session's index, which does not hold those files - 83 of the month's 980
+   client-group events named such a path (the run of 2026-12-18). A Grep
+   `path`, a grep's paths and a `cd` before it are resolved against the
+   session's directory; one outside the outermost project directory up from
+   it, or one the hook cannot resolve (a variable), lets the search through. Replayed on the client group
    (0.70.0, light, one server, the month's 1,079 greps and sed reads of
    its sessions, each as a new session): 470 answered - `find` 211,
    `source` 145, `references` 114 - in 0.38 s at the median and 2.1 s at
@@ -666,7 +673,11 @@ are here so a new tool is not the one that breaks them.
    client group, and an answer per target stays the one it gets alone.
    What a target repeated for nothing is the call's own work - the list of
    files outside the index (`git ls-files` and every model's file names),
-   now made once per call (0.51.2) and dropped when the analysis changes.
+   now made once per call (0.51.2) and dropped when the analysis changes
+   or a file is re-read - kept 30 s across calls otherwise (0.70.3): made
+   at every call, it cost `references` and `callers` about 250 ms of their
+   0.44 s median on the client group (git ls-files, every model's file
+   names, the search path walked), 0.18 s with it kept.
    `references` with 8 targets on the client group: 29 s on 0.51.0, 4.0 s
    on 0.51.1 (the pipe fix), 1.7 s.
 7. **`overview`** - the group in one answer: members with platform, own

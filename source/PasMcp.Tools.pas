@@ -2364,8 +2364,10 @@ begin
   LDotted := '';
   if Length(LSegs) > 1 then
     LDotted := string.Join('.', LSegs);
-  // Outside the index as the full analysis has it (light mode).
-  QClosure(AWs);
+  // Outside the index as the full analysis has it (light mode) - done when
+  // the list kept was made (OutsideUsesNote).
+  if not AWs.UnindexedKept then
+    QClosure(AWs);
   LFiles := AWs.UnindexedSources(LCut);
   LSearched := 0;
   LSW := TStopwatch.StartNew;
@@ -2686,8 +2688,11 @@ begin
   end;
   if LAsks = nil then
     Exit;
-  // Outside the index as the full analysis has it (light mode).
-  QClosure(AWs);
+  // Outside the index as the full analysis has it (light mode) - done when
+  // the list kept was made: a closure loaded changes the analysis, and that
+  // drops the list.
+  if not AWs.UnindexedKept then
+    QClosure(AWs);
   LFiles := AWs.UnindexedSources(LCut);
   if LFiles = nil then
     Exit;
@@ -3882,12 +3887,14 @@ function AppendHitsByFile(AWs: TMcpWorkspace; ASb: TStringBuilder;
   const AHits: TArray<THit>; ALimit: Integer; ATagOnly: Boolean = False;
   AEnclosing: TEnclosing = nil; AEveryText: Boolean = False): Integer;
 var
-  LFile, LLine, LPrev, LWhere, LLastWhere, LIndent: string;
-  LShown, LSame, LRowLine: Integer;
+  LFile, LLine, LPrev, LPrevFile, LWhere, LLastWhere, LIndent: string;
+  LShown, LSame, LRowLine, LPrevLine: Integer;
 begin
   Result := Length(AHits);
   LFile := '';
   LPrev := '';
+  LPrevFile := '';
+  LPrevLine := 0;
   LLastWhere := '';
   LShown := 0;
   LSame := 0;
@@ -3938,7 +3945,10 @@ begin
     else if LH.Tag <> '' then
     begin
       LLine := IfThen(LH.Joined <> '', LH.Joined, CleanLine(LH.Snippet));
-      if (LLine = LPrev) and not AEveryText then
+      // Only the same line: two descendants' `inherited;` rows, or two
+      // files' `Connect;`, read alike and each is a line of its own.
+      if (LLine = LPrev) and (LH.Line = LPrevLine) and
+         SameText(LH.FilePath, LPrevFile) and not AEveryText then
         ASb.AppendLine(Format('%s%d  [%s]', [LIndent, LH.Line, LH.Tag]))
       else
         ASb.AppendLine(Format('%s%d  [%s]  %s', [LIndent, LH.Line, LH.Tag,
@@ -3952,6 +3962,8 @@ begin
       LPrev := IfThen(LH.Joined <> '', LH.Joined, CleanLine(LH.Snippet));
       ASb.AppendLine(Format('%s%d  %s', [LIndent, LH.Line, LPrev]));
     end;
+    LPrevFile := LH.FilePath;
+    LPrevLine := LH.Line;
     Inc(LShown);
   end;
   if Length(AHits) - LSame > LShown then
@@ -16662,8 +16674,10 @@ begin
   AFoot := '';
   if AAsks = nil then
     Exit;
-  // Outside the index as the full analysis has it (light mode).
-  QClosure(AWs);
+  // Outside the index as the full analysis has it (light mode) - done when
+  // the list kept was made (OutsideUsesNote).
+  if not AWs.UnindexedKept then
+    QClosure(AWs);
   LFiles := AWs.UnindexedSources(LCut);
   if LFiles = nil then
     Exit;
@@ -22625,8 +22639,14 @@ begin
           LChanged := nil;
           for var LOne in GitChangedFiles(AWs.Root, ArgStr(AArgs, 'base'),
             LGitWhat, LGitError, LGitOk) do
+            // A form's .dfm stands for its unit; git lists X.dfm before
+            // X.pas, so the unit is checked for both ("2 files changed:
+            // X.pas, X.pas" before).
             if not SameText(ExtractFileExt(LOne), '.dfm') then
-              LChanged := LChanged + [LOne]
+            begin
+              if IndexText(LOne, LChanged) < 0 then
+                LChanged := LChanged + [LOne];
+            end
             else if FileExists(ChangeFileExt(LOne, '.pas')) and
                (IndexText(ChangeFileExt(LOne, '.pas'), LChanged) < 0) then
               LChanged := LChanged + [ChangeFileExt(LOne, '.pas')];

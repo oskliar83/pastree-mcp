@@ -98,6 +98,8 @@ type
     Lines: TArray<string>;  // a line read: `A-B`, one per sed range
     Mode: string;      // a Grep's output_mode as `references` takes it: files,
                        // count, or '' for the rows
+    Roots: TArray<string>;  // the directories and files the search names
+                       // (a Grep's `path`, a grep's paths, a `cd` before it)
   end;
 
 function ReadStdin: string;
@@ -325,6 +327,8 @@ begin
   LGlob := Str(AInput, 'glob');
   LType := Str(AInput, 'type');
   LPath := Str(AInput, 'path');
+  if LPath <> '' then
+    AFinding.Roots := [LPath];
   if LGlob <> '' then
     LPascal := NamesPascal(LGlob)
   else if LType <> '' then
@@ -509,6 +513,7 @@ begin
           Inc(LOthers);
         LNamedOnly := LNamedOnly and IsNamedFile(AWords[LI + 1]);
         LOneFile := AWords[LI + 1];
+        AFinding.Roots := AFinding.Roots + [LOneFile];
       end;
       Inc(LI);
     end
@@ -520,6 +525,13 @@ begin
       LRecursive := True
     else if LW.StartsWith('-') or (LW.StartsWith('/') and (Length(LW) = 2)) then
       // another option
+    else if TRegEx.IsMatch(LW, '^\d*[<>]') then
+    begin
+      // a redirection (`2>/dev/null`; `2>` with its target the next word),
+      // no path searched
+      if TRegEx.IsMatch(LW, '^\d*[<>]+&?$') then
+        Inc(LI);
+    end
     else if not LHasPattern then
     begin
       LPattern := LW;
@@ -532,6 +544,7 @@ begin
         Inc(LOthers);
       LNamedOnly := LNamedOnly and IsNamedFile(LW);
       LOneFile := LW;
+      AFinding.Roots := AFinding.Roots + [LW];
     end;
     Inc(LI);
   end;
@@ -727,9 +740,28 @@ begin
         if not LFound and SegmentFinding(LSeg, ACommand, LPipeIn,
            LSegFinding) then
         begin
+          // Where the search looks, as the hook will weigh it: a path seen
+          // from a `cd` before it, or that directory itself.
+          var LRootsKnown := True;
+          for var LR := 0 to High(LSegFinding.Roots) do
+          begin
+            LPath := LSegFinding.Roots[LR];
+            if (LDir <> '?') and ExpandVars(LPath, LVars) then
+              LSegFinding.Roots[LR] := PathFrom(LDir, LPath)
+            else
+              LRootsKnown := False;
+          end;
+          if (LSegFinding.Roots = nil) and (LDir <> '') and
+             (LSegFinding.FileName = '') then
+            if LDir = '?' then
+              LRootsKnown := False
+            else
+              LSegFinding.Roots := [LDir];
           // A line read: the file as the server will look for it.
           LPath := LSegFinding.FileName;
-          if LPath = '' then
+          if not LRootsKnown then
+            // a search in a directory no one can name
+          else if LPath = '' then
             LFound := True
           else if (LDir <> '?') and ExpandVars(LPath, LVars) then
           begin
@@ -1048,6 +1080,33 @@ begin
   end;
 end;
 
+// Whether APath (a directory or a file, a wildcard in it or not, relative to
+// ACwd) lies outside AProjDir. A search there is of other code - a library's
+// directory, another repository - and the session's server, which answers
+// for its own index, would answer another question: `Grep AES|WinZip` in a library
+// directory was answered by the references in the client group.
+function OutsideProject(const AProjDir, ACwd, APath: string): Boolean;
+var
+  LPath: string;
+  LWild: Integer;
+begin
+  LPath := WindowsPath(APath);
+  LWild := LPath.IndexOfAny(['*', '?', '{', '[']);
+  if LWild >= 0 then
+    LPath := ExtractFileDir(Copy(LPath, 1, LWild));
+  if LPath = '' then
+    LPath := '.';
+  try
+    if not TPath.IsPathRooted(LPath) then
+      LPath := TPath.Combine(ACwd, LPath);
+    LPath := IncludeTrailingPathDelimiter(TPath.GetFullPath(LPath));
+  except
+    // a word no path is made of: weighed as before, inside
+    Exit(False);
+  end;
+  Result := not LPath.StartsWith(IncludeTrailingPathDelimiter(AProjDir), True);
+end;
+
 procedure RunHook;
 var
   LRoot: TJSONValue;
@@ -1086,6 +1145,15 @@ begin
       LCwd := Str(LObj, 'cwd');
       if not LFound or (ProjectDirOf(LCwd) = '') then
         ExitProcess(0);
+      // A search of code outside the session's project: neither answer nor
+      // note is about it. A line read is: `source` reads any file's lines.
+      // The outermost project directory: a session in a member's (`uitests`)
+      // may search the group's.
+      var LDirs := ProjectDirsOf(LCwd);
+      for var LR in LFinding.Roots + [LFinding.InFile] do
+        if (LR <> '') and (LDirs <> nil) and
+           OutsideProject(LDirs[High(LDirs)], LCwd, LR) then
+          ExitProcess(0);
       // The call denied last, again: the agent wants the text.
       LKey := DenyKey(LTool, LInput.ToJSON);
       if LKey = LLast then
