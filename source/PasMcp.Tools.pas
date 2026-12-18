@@ -23457,6 +23457,22 @@ begin
     if (LBuilt > 0) and (LErrors.Count + LSetup.Count + LWarn.Count +
       LHint.Count = 0) then
       LSb.AppendLine('no errors, warnings or hints');
+    // A build that passes after an edit is where an agent commits next; the
+    // two checks of a commit no session made (the usage audit of 2026-12-18:
+    // 375 commits after Pascal edits, `impact` before none, `lint` before
+    // one - their schemas are deferred, and an agent loads what it knows it
+    // needs). Said only when the session or git has a change.
+    if (LBuilt > 0) and (LErrors.Count + LSetup.Count = 0) and
+       ((Length(AWs.ChangedFiles) > 0) or ASince.StartsWith('changed (git')) then
+    begin
+      var LAllOk := True;
+      for var R in AResults do
+        LAllOk := LAllOk and (not R.Ran or R.Ok);
+      if LAllOk then
+        LSb.AppendLine('before a commit: `impact` with the `git diff` - what '
+          + 'the change reaches, which members to test; `lint` with it as '
+          + '`diff` - what it left unused');
+    end;
     Result := LSb.ToString.TrimRight;
   finally
     LSetupWarn.Free;

@@ -498,7 +498,7 @@ Check 'impact nothing' (Block $b 'impact {}') @('give `diff`')
 # session did not change is counted, not listed. The second compiles only the
 # program - uMembers is not recompiled, so its warning is not reported again,
 # and not gone either.
-Check 'compile' (Block $b 'compile {"member":"AppA"}') @('compile AppA (Win32 Debug): built in', '353 lines compiled', 'AppA-Win32-Debug\exe\AppA.exe', 'first build here: every unit compiled', 'warnings - none in files changed this session (1 elsewhere, not listed)')
+Check 'compile' (Block $b 'compile {"member":"AppA"}') @('compile AppA (Win32 Debug): built in', '353 lines compiled', 'AppA-Win32-Debug\exe\AppA.exe', 'first build here: every unit compiled', 'warnings - none in files changed this session (1 elsewhere, not listed)') @('before a commit')
 # An incremental build compiles none of the units with warnings: theirs as
 # the last compile here reported them - counted old, listed by `show`.
 Check 'compile again' (Block $b 'compile {"member":"AppA", "limit"') @('compile AppA (Win32 Debug): built in', '13 lines compiled', 'warnings - none new (1 old, not listed)') @('first build here', 'no errors, warnings or hints')
@@ -1738,7 +1738,7 @@ try {
     # The compiler's error, under the routine, with the line; progress on the
     # way, since the call carries a progress token.
     $r = Rpc 7 'tools/call' '{"name":"compile","arguments":{},"_meta":{"progressToken":"smoke-1"}}'
-    Check 'compile after edit' (ToolText $r) @('compile AppA (Win32 Debug): FAILED in', ', 1 error', "errors - 1:`nAppA\uAppA.pas`n  26  E2003 Undeclared identifier: 'NoSuchName' (in RunA)`n        NoSuchName := 1;") @('AppB')
+    Check 'compile after edit' (ToolText $r) @('compile AppA (Win32 Debug): FAILED in', ', 1 error', "errors - 1:`nAppA\uAppA.pas`n  26  E2003 Undeclared identifier: 'NoSuchName' (in RunA)`n        NoSuchName := 1;") @('AppB', 'before a commit')
     Check 'compile progress' $script:notes @('"method":"notifications/progress"', '"progressToken":"smoke-1"', 'compile: building AppA (Win32 Debug)')
     # The error fixed, a local left unused: the hint is new - uAppA never
     # compiled here before, and this session changed it - while uMembers,
@@ -1747,7 +1747,7 @@ try {
     $text = $text.Replace("    NoSuchName := 1;`r`n", '').Replace("  LShape: TShape;`r`n", "  LShape: TShape;`r`n  LUnused: Integer;`r`n")
     [IO.File]::WriteAllText($unit, $text, $utf8)
     $r = Rpc 8 'tools/call' '{"name":"compile","arguments":{}}'
-    Check 'compile new hint' (ToolText $r) @('compile AppA (Win32 Debug): built in', 'warnings - none new (1 from units first compiled here, not compared, not listed)', "hints - 1 new:`nAppA\uAppA.pas`n  18  H2164 Variable 'LUnused' is declared but never used in 'RunA' (in RunA)`n        LUnused: Integer;") @('first build here')
+    Check 'compile new hint' (ToolText $r) @('compile AppA (Win32 Debug): built in', 'warnings - none new (1 from units first compiled here, not compared, not listed)', "hints - 1 new:`nAppA\uAppA.pas`n  18  H2164 Variable 'LUnused' is declared but never used in 'RunA' (in RunA)`n        LUnused: Integer;", 'before a commit: `impact` with the `git diff` - what the change reaches, which members to test; `lint` with it as `diff` - what it left unused') @('first build here')
     # The same hint from the index, with no build: new since the unit was
     # first read, so listed - uMembers' old warning counted. `show: all`
     # lists both and tags the new one.
