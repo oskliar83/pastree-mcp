@@ -11458,6 +11458,12 @@ begin
             LHit.Line]));
         LSym := LModel.Symbols[LSym].NextOverload;
       end;
+      // And the ancestors' methods of the name its set joins (a level
+      // saying `overload`): `D.Add(1)` chooses among both levels.
+      for var LAnc in LA.Proj.AncestorOverloadsX(LId.Mid, LId.Sym) do
+        if LA.Nav.DeclHit(LAnc.UnitId, LAnc.Sym, LHit) then
+          LOverloads.Add(Format('%s:%d', [AWs.RelPath(LHit.FilePath),
+            LHit.Line]));
       Break;
     end;
     if LOverloads.Count > 0 then

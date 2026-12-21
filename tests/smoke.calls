@@ -315,6 +315,7 @@ change_plan {"symbol":"TBigBox.Changed"}
 change_plan {"symbol":"TfrmMain.btnSaveClick"}
 change_plan {"symbol":"TBase.Add"}
 change_plan {"file":"AppA/uMembers.pas","line":25,"name":"Add","limit":5}
+change_plan {"symbol":"TDerived.Add"}
 change_plan {"symbol":"NeverCalled"}
 change_plan {"symbol":"TCountBox.BoxCount"}
 change_plan {"symbol":"TCopyBox.AssignTo"}

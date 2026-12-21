@@ -16,7 +16,10 @@ unit PasMcp.Version;
 interface
 
 const
-  PasTreeMcpVersion = '0.70.3';
+  PasTreeMcpVersion = '0.70.4';
+  // 0.256.51: TPasSemaProject.AncestorOverloadsX - the ancestors' methods a
+  // method's overload set joins, for change_plan's note (a compile error
+  // without it).
   // 0.256.10: FindReferences lists a descendant's bare `inherited` running a
   // method (an Implicit hit, IsBareInheritedHit) and a parameter's uses from
   // either header that declares it - an older PasTree answers `references`
@@ -109,7 +112,7 @@ const
   // overload (0.121.0). An older PasTree has no workspace (a compile error)
   // or a workspace whose demand misses a family (a silent light gap).
   // 0.117.1 before: light mode, promotion, LintPromotions (0.31.0).
-  cMinPasTreeVersion = '0.256.10';
+  cMinPasTreeVersion = '0.256.51';
 
 // 'pastree-mcp 0.1.0 (PasTree 0.50.1), built 2026-09-25 15:00' - the first
 // line of every log.
